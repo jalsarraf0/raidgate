@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -234,7 +234,7 @@ impl Memory {
 
     fn run(&self) -> Option<RunOut> {
         let heads = self.heads();
-        let batch = batch_of(&heads);
+        let batch = named_run(&heads);
         if batch.is_empty() {
             return None;
         }
@@ -615,6 +615,40 @@ fn batch_of(rows: &[FightHead]) -> Vec<&FightHead> {
     vec![newest]
 }
 
+/// Newest upload that names a boss. A later world-only upload does not replace it.
+/// When every upload is world combat, the newest one is used.
+fn named_run(rows: &[FightHead]) -> Vec<&FightHead> {
+    let mut order: Vec<&FightHead> = rows.iter().collect();
+    order.sort_by_key(|row| std::cmp::Reverse(row.id));
+    let mut seen = HashSet::<String>::new();
+    let mut fallback = Vec::new();
+    for row in order {
+        let key = match hash_base(&row.sha) {
+            Some(base) => base.to_string(),
+            None => format!("row:{}", row.id),
+        };
+        if !seen.insert(key) {
+            continue;
+        }
+        let batch = match hash_base(&row.sha) {
+            Some(base) => {
+                let mut batch: Vec<&FightHead> =
+                    rows.iter().filter(|item| same_batch(&item.sha, base)).collect();
+                batch.sort_by_key(|item| item.id);
+                batch
+            }
+            None => vec![row],
+        };
+        if fallback.is_empty() {
+            fallback = batch.clone();
+        }
+        if batch.iter().any(|item| zone_present(&item.zone)) {
+            return batch;
+        }
+    }
+    fallback
+}
+
 fn choose_latest(rows: &[FightHead]) -> Option<&FightHead> {
     let batch = batch_of(rows);
     let newest = *batch.last()?;
@@ -928,7 +962,7 @@ async fn pg_run(client: &Client) -> Result<Option<RunOut>, StoreError> {
             sha: row.get(4),
         })
         .collect();
-    let batch = batch_of(&heads);
+    let batch = named_run(&heads);
     if batch.is_empty() {
         return Ok(None);
     }
@@ -1246,6 +1280,31 @@ mod tests {
         assert!(fights[2].get("bodySha256").is_none());
         let latest = body_json(send(app, get("/api/v1/fights/latest")).await).await;
         assert_eq!(latest["zone"], "Nanaya");
+    }
+
+    #[tokio::test]
+    async fn run_keeps_the_last_named_batch() {
+        let app = test_app();
+        let raid = r#"{"next_raid":"deeps","fights":[{"zone":"Cinder","seconds":41,"players":[{"name":"Aludra","realm":"Vashai","damage":9000,"healing":0,"overheal":0,"damage_taken":4000,"deaths":0,"spells":[]}]}],"gear":[]}"#;
+        let world = r#"{"next_raid":"deeps","fights":[{"zone":"","seconds":9,"players":[{"name":"Scout","realm":"Vashai","damage":40,"healing":0,"overheal":0,"damage_taken":0,"deaths":0,"spells":[]}]}],"gear":[]}"#;
+        assert_eq!(
+            send(app.clone(), post_summary(Some("secret"), raid))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(app.clone(), post_summary(Some("secret"), world))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let run = body_json(send(app.clone(), get("/api/v1/runs/latest")).await).await;
+        assert_eq!(run["fights"][0]["zone"], "Cinder");
+        assert_eq!(run["fights"][0]["players"][0]["name"], "Aludra");
+        let latest = body_json(send(app, get("/api/v1/fights/latest")).await).await;
+        assert_eq!(latest["players"][0]["name"], "Scout");
+        assert!(latest["zone"].as_str().unwrap_or("x").trim().is_empty());
     }
 
     #[tokio::test]
