@@ -174,7 +174,7 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(calls[0].full_url, "https://example.test/api/v1/reports")
         payload = json.loads(calls[0].data.decode())
         self.assertEqual(payload["source"], "addon")
-        self.assertEqual(payload["nextRaid"], "mc")
+        self.assertEqual(payload["nextRaid"], "deeps")
 
     def test_log_ok_without_gear_skips_report(self):
         saved = os.path.join(self.tmp.name, "RaidGate.lua")

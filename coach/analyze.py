@@ -22,6 +22,9 @@ SCHEMA = {
 }
 
 _RAIDS = {
+    "deeps": "Barrow Deeps",
+    "hyjal": "Hyjal Summit",
+    "onyxia": "Onyxia's Lair",
     "mc": "Molten Core",
     "bwl": "Blackwing Lair",
     "aq": "Ahn'Qiraj",

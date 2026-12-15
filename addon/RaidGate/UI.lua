@@ -108,9 +108,20 @@ local function savePosition(frame)
   RaidGate.WriteDB(false)
 end
 
+local RAID_NAME = {
+  deeps = "Barrow Deeps",
+  hyjal = "Hyjal Summit",
+  onyxia = "Onyxia's Lair",
+  mc = "Molten Core",
+  bwl = "Blackwing Lair",
+  aq = "Ahn'Qiraj",
+  naxx = "Naxxramas",
+}
+
 function RaidGate.UI.UpdateTitle()
   if titleText then
-    titleText:SetText("RaidGate - " .. (RaidGate.nextRaid or "mc"))
+    local code = RaidGate.nextRaid or "deeps"
+    titleText:SetText("RaidGate - " .. (RAID_NAME[code] or code))
   end
 end
 

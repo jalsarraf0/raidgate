@@ -30,12 +30,19 @@ ts="$(tailscale ip -4 | head -n 1)"
 port="$(awk -F= '$1=="RAIDGATE_PORT"{print $2}' "$envfile")"
 port="${port:-8791}"
 password="$(awk -F= '$1=="POSTGRES_PASSWORD"{print $2}' "$envfile")"
+peer=""
+if [[ -f "$hostenv" ]]; then
+  peer="$(awk -F= '$1=="PEER_DATABASE_URL"{print $0}' "$hostenv")"
+fi
 umask 077
-cat > "$hostenv" <<EOF
-DATABASE_URL=postgresql://raidgate:${password}@127.0.0.1:5436/raidgate
-TS_BIND=${ts}
-RAIDGATE_PORT=${port}
-EOF
+{
+  echo "DATABASE_URL=postgresql://raidgate:${password}@127.0.0.1:5436/raidgate"
+  echo "TS_BIND=${ts}"
+  echo "RAIDGATE_PORT=${port}"
+  if [[ -n "$peer" ]]; then
+    echo "$peer"
+  fi
+} > "$hostenv"
 chmod 600 "$hostenv"
 
 # TS_BIND must not equal 127.0.0.1 or Docker rejects the duplicate publish.

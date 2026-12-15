@@ -231,8 +231,8 @@ class ScoreReportTests(unittest.TestCase):
         self.assertEqual(row["invite"], "backup")
         self.assertEqual(row["rubric_reasons"], [
             "Gear was not inspected.",
-            "Damage rank is A and Molten Core wants C.",
-            "Died 2 times; the dps cap is 8.",
+            "Damage rank is A and Onyxia's Lair wants B.",
+            "Died 2 times; the dps cap is 4.",
         ])
 
         quiet = score_report([_player("Rogue", "dps", None, damage=0)], 50, "mc")[0]
@@ -422,6 +422,10 @@ class ScoreReportTests(unittest.TestCase):
                 ))
             return score_report(players, 10, raid)[0]
 
+        self.assertEqual(invite(742, 0, "deeps"), "yes")
+        self.assertEqual(invite(741, 0, "deeps"), "backup")
+        self.assertEqual(invite(784, 0, "hyjal"), "yes")
+        self.assertEqual(invite(742, 0, "onyxia"), "backup")
         self.assertEqual(invite(916, 0, "mc"), "yes")
         self.assertEqual(invite(916, 0, "BWL"), "yes")
         self.assertEqual(invite(784, 0, "bwl"), "backup")

@@ -60,7 +60,7 @@ def coach_pending(url: str, limit: int = 3) -> int:
             (limit,),
         ).fetchall()
         for row in rows:
-            note = analyze_player(_player_from_row(row), row.get("next_raid") or "mc")
+            note = analyze_player(_player_from_row(row), row.get("next_raid") or "deeps")
             status = "ok" if note.get("status") == "ok" else "error"
             conn.execute(
                 """

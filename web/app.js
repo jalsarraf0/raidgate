@@ -3,6 +3,9 @@
 (function () {
   var TOKEN_KEY = "raidgate.token";
   var ZONES = {
+    deeps: "Barrow Deeps",
+    hyjal: "Hyjal Summit",
+    onyxia: "Onyxia's Lair",
     mc: "Molten Core",
     bwl: "Blackwing Lair",
     aq: "Ahn'Qiraj",

@@ -3,14 +3,17 @@ RaidGate = RaidGate or {}
 local ADDON = "RaidGate"
 local PREFIX = "|cffc69b6dRaidGate|r"
 local JSON_INTERVAL = 30
-local VALID_RAID = { mc = true, bwl = true, aq = true, naxx = true }
+local VALID_RAID = {
+  deeps = true, hyjal = true, onyxia = true,
+  mc = true, bwl = true, aq = true, naxx = true,
+}
 local POINTS = {
   CENTER = true, TOP = true, BOTTOM = true, LEFT = true, RIGHT = true,
   TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true, BOTTOMRIGHT = true,
 }
 
 RaidGate.players = {}
-RaidGate.nextRaid = "mc"
+RaidGate.nextRaid = "deeps"
 RaidGate.framePos = { point = "CENTER", relPoint = "CENTER", x = 0, y = 0 }
 
 local ARRAY_META = { __isarray = true }
@@ -706,7 +709,7 @@ function RaidGate.BuildState()
   return {
     version = 1,
     realm = RaidGate.Realm(),
-    nextRaid = RaidGate.nextRaid or "mc",
+    nextRaid = RaidGate.nextRaid or "deeps",
     players = players,
     fight = fightOut,
     frame = {
@@ -735,7 +738,7 @@ function RaidGate.LoadDB()
     end
   end
   if not VALID_RAID[RaidGate.nextRaid] then
-    RaidGate.nextRaid = "mc"
+    RaidGate.nextRaid = "deeps"
   end
 end
 
@@ -828,11 +831,11 @@ function RaidGate.Slash(message)
       end
       RaidGate.Print("next raid set to " .. raid)
     else
-      RaidGate.Print("usage: /raidgate next mc|bwl|aq|naxx")
+      RaidGate.Print("usage: /raidgate next deeps|hyjal|onyxia")
     end
     return
   end
-  RaidGate.Print("usage: /raidgate, /raidgate log, /raidgate next mc|bwl|aq|naxx")
+  RaidGate.Print("usage: /raidgate, /raidgate log, /raidgate next deeps|hyjal|onyxia")
 end
 
 SLASH_RAIDGATE1 = "/raidgate"

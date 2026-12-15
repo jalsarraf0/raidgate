@@ -2,7 +2,7 @@
 ## Title: RaidGate
 ## Version: 0.1.0
 ## Author: RaidGate
-## Notes: Gear score, damage, healing, and tank scores from F to S+
+## Notes: WoW Forever raid scores for gear, damage, healing, and tanks
 ## SavedVariables: RAIDGATE_DB
 
 RaidGate.lua

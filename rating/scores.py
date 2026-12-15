@@ -15,6 +15,30 @@ _PERCENT_BANDS = (
 )
 
 _RAIDS = {
+    "deeps": {
+        "name": "Barrow Deeps",
+        "gear": "C",
+        "dps": "C",
+        "healer": "C",
+        "tank": "B",
+        "deaths": {"dps": 6, "healer": 4, "tank": 2},
+    },
+    "hyjal": {
+        "name": "Hyjal Summit",
+        "gear": "B",
+        "dps": "B",
+        "healer": "B",
+        "tank": "A",
+        "deaths": {"dps": 8, "healer": 6, "tank": 3},
+    },
+    "onyxia": {
+        "name": "Onyxia's Lair",
+        "gear": "B",
+        "dps": "B",
+        "healer": "B",
+        "tank": "A",
+        "deaths": {"dps": 4, "healer": 3, "tank": 2},
+    },
     "mc": {
         "name": "Molten Core",
         "gear": "C",
@@ -195,7 +219,7 @@ def _assign_roles(players: list[dict]) -> list[str]:
 
 def _raid_table(next_raid: str) -> dict:
     key = (next_raid or "").strip().lower()
-    return _RAIDS.get(key, _RAIDS["mc"])
+    return _RAIDS.get(key, _RAIDS["deeps"])
 
 
 def _invite(gear_score, gear_letter: str, role: str, role_letter: str, deaths: float, raid: dict):
@@ -249,7 +273,7 @@ def _stat_columns(value: float, population: list[float], deaths: float, in_group
 def score_report(players: list[dict], fight_seconds: float, next_raid: str) -> list[dict]:
     """Score one fight. Input dicts are not modified.
 
-    ``next_raid`` is mc, bwl, aq, or naxx. Anything else is treated as Molten Core.
+    ``next_raid`` is deeps, hyjal, or onyxia. Anything else is treated as Barrow Deeps.
     ``fight_seconds`` is treated as at least 1.
     """
     snapshots = [_snapshot(player) for player in players]

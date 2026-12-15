@@ -4,10 +4,10 @@
 A guild member runs this after the raid. The token goes in the Authorization
 header only. It is never printed.
 
-  python3 uploader/raidgate_upload.py COMBAT_LOG --server URL --token TOKEN --next-raid mc
+  python3 uploader/raidgate_upload.py COMBAT_LOG --server URL --token TOKEN --next-raid deeps
   python3 uploader/raidgate_upload.py --saved PATH/RaidGate.lua --server URL --token TOKEN
 
---next-raid is mc, bwl, aq, or naxx. It defaults to mc. --note is optional.
+--next-raid is deeps, hyjal, or onyxia. It defaults to deeps. --note is optional.
 """
 
 import argparse
@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-RAIDS = ("mc", "bwl", "aq", "naxx")
+RAIDS = ("deeps", "hyjal", "onyxia", "mc", "bwl", "aq", "naxx")
 _RENAME = {"damageTaken": "damage_taken", "gearScore": "gear_score"}
 _GEAR_LOCK = ("class", "role", "realm", "gear_score")
 _PLAYER_FIELDS = (
@@ -119,7 +119,7 @@ def main(argv=None):
     parser.add_argument("--saved", help="Path to WTF SavedVariables/RaidGate.lua")
     parser.add_argument("--server", required=True, help="Site address")
     parser.add_argument("--token", required=True, help="Token from the raid leader")
-    parser.add_argument("--next-raid", default="mc", choices=RAIDS)
+    parser.add_argument("--next-raid", default="deeps", choices=RAIDS)
     parser.add_argument("--note", default="", help="Optional note sent with the log")
     args = parser.parse_args(argv)
     if not args.log and not args.saved:
