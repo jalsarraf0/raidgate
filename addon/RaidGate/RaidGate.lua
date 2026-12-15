@@ -781,6 +781,135 @@ local function setAdvancedLogging()
   end
 end
 
+local function groupSize()
+  if IsInRaid and IsInRaid() and GetNumGroupMembers then
+    return GetNumGroupMembers() or 0
+  end
+  if IsInGroup and IsInGroup() and GetNumGroupMembers then
+    return GetNumGroupMembers() or 0
+  end
+  if GetNumRaidMembers and (GetNumRaidMembers() or 0) > 0 then
+    return GetNumRaidMembers()
+  end
+  if GetNumPartyMembers and (GetNumPartyMembers() or 0) > 0 then
+    return (GetNumPartyMembers() or 0) + 1
+  end
+  return 1
+end
+
+local function readInstance()
+  local inside, kind = false, "none"
+  if IsInInstance then
+    local ok, inInstance, instanceType = pcall(IsInInstance)
+    if ok then
+      inside = inInstance and true or false
+      if type(instanceType) == "string" and instanceType ~= "" then
+        kind = instanceType
+      end
+    end
+  end
+  local name, maxPlayers, instanceId = "", 0, 0
+  if GetInstanceInfo then
+    local ok, infoName, infoType, _, _, infoMax, _, _, infoId = pcall(GetInstanceInfo)
+    if ok then
+      if type(infoName) == "string" then
+        name = infoName
+      end
+      if type(infoType) == "string" and infoType ~= "" then
+        kind = infoType
+      end
+      if type(infoMax) == "number" then
+        maxPlayers = infoMax
+      end
+      if type(infoId) == "number" then
+        instanceId = infoId
+      end
+    end
+  end
+  if kind == "party" or kind == "raid" then
+    inside = true
+  end
+  return inside, kind, name, maxPlayers, instanceId
+end
+
+local function codeForInstance(name)
+  local lower = string.lower(name or "")
+  if string.find(lower, "barrow", 1, true) or string.find(lower, "deeps", 1, true) then
+    return "deeps"
+  end
+  if string.find(lower, "hyjal", 1, true) then
+    return "hyjal"
+  end
+  if string.find(lower, "onyxia", 1, true) then
+    return "onyxia"
+  end
+  if string.find(lower, "molten core", 1, true) then
+    return "mc"
+  end
+  if string.find(lower, "blackwing", 1, true) then
+    return "bwl"
+  end
+  if string.find(lower, "naxx", 1, true) then
+    return "naxx"
+  end
+  if string.find(lower, "ahn", 1, true) and string.find(lower, "qiraj", 1, true) then
+    return "aq"
+  end
+  return nil
+end
+
+function RaidGate.DetectPlace()
+  local inside, kind, name, maxPlayers, instanceId = readInstance()
+  local grouped = groupSize() >= 2
+  local inInstance = inside and (kind == "party" or kind == "raid") and grouped
+  if not inInstance then
+    if RaidGate.place then
+      RaidGate.place = nil
+      RaidGate.Print("Left the instance.")
+      if RaidGate.UI and RaidGate.UI.UpdateTitle then
+        RaidGate.UI.UpdateTitle()
+      end
+    end
+    return
+  end
+  local key = tostring(instanceId) .. ":" .. (name or "")
+  if RaidGate.place and RaidGate.place.key == key then
+    return
+  end
+  local code = codeForInstance(name)
+  RaidGate.place = {
+    key = key,
+    name = name or "",
+    kind = kind,
+    maxPlayers = maxPlayers,
+    code = code or "",
+  }
+  RaidGate.EnableLogging(true)
+  if code and VALID_RAID[code] and code ~= RaidGate.nextRaid then
+    RaidGate.nextRaid = code
+    RaidGate.WriteDB(false)
+  end
+  if RaidGate.UI and RaidGate.UI.UpdateTitle then
+    RaidGate.UI.UpdateTitle()
+  end
+  local shown = name ~= "" and name or "Instance"
+  if code then
+    RaidGate.Print(shown .. ". Scoring this raid.")
+  elseif kind == "raid" then
+    RaidGate.Print(shown .. ". Raid detected. Combat log is on.")
+  else
+    RaidGate.Print(shown .. ". Dungeon detected. Combat log is on.")
+  end
+end
+
+local function detectSoon()
+  if C_Timer and C_Timer.After then
+    C_Timer.After(1, RaidGate.DetectPlace)
+    return
+  end
+  RaidGate.DetectPlace()
+end
+
 function RaidGate.EnableLogging(fromSlash)
   if fromSlash then
     if LoggingCombat then
@@ -917,6 +1046,11 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
     end
     RaidGate.StartTimers()
     RaidGate.WriteDB(false)
+    detectSoon()
+    return
+  end
+  if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+    detectSoon()
     return
   end
   if event == "PLAYER_LEAVING_WORLD" or event == "PLAYER_LOGOUT" then
@@ -956,6 +1090,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
   end
   if event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
     RaidGate.SyncGroup()
+    detectSoon()
   end
 end)
 
@@ -971,3 +1106,5 @@ eventFrame:RegisterEvent("ENCOUNTER_END")
 eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
 eventFrame:RegisterEvent("PARTY_MEMBERS_CHANGED")
 eventFrame:RegisterEvent("RAID_ROSTER_UPDATE")
+eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")

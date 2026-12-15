@@ -120,6 +120,11 @@ local RAID_NAME = {
 
 function RaidGate.UI.UpdateTitle()
   if titleText then
+    local place = RaidGate.place
+    if place and type(place.name) == "string" and place.name ~= "" then
+      titleText:SetText("RaidGate - " .. place.name)
+      return
+    end
     local code = RaidGate.nextRaid or "deeps"
     titleText:SetText("RaidGate - " .. (RAID_NAME[code] or code))
   end

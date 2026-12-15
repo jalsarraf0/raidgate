@@ -16,7 +16,9 @@ Copy `addon/RaidGate` into `World of Warcraft/_forever_/Interface/AddOns/RaidGat
 
 Gear is items. DPS is damage per second. Heal is healing per second. Tank is damage taken per second. Click a name to set their role to damage, healer, or tank.
 
-`/raidgate next deeps` scores the group for Barrow Deeps. `/raidgate next hyjal` is Hyjal Summit. `/raidgate next onyxia` is Onyxia's Lair. A new install starts on Barrow Deeps.
+When the group zones into a dungeon or a raid, RaidGate reads the instance and turns the combat log on. Barrow Deeps, Hyjal Summit, and Onyxia's Lair set the score by themselves. Any other instance is marked as a dungeon or a raid and still logged.
+
+`/raidgate next deeps` scores the group for Barrow Deeps. `/raidgate next hyjal` is Hyjal Summit. `/raidgate next onyxia` is Onyxia's Lair. A new install starts on Barrow Deeps. You only need the command when you want to override what the instance name chose.
 
 ## Tiers
 
