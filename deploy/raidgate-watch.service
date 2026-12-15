@@ -1,0 +1,16 @@
+[Unit]
+Description=RaidGate automatic log upload
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jalsarraf/git/raidgate
+EnvironmentFile=/mnt/nvmer0/services/raidgate/.env
+Environment=RAIDGATE_SERVER=http://127.0.0.1:8791
+Environment=PYTHONPATH=/home/jalsarraf/git/raidgate
+ExecStart=/usr/bin/python3 /home/jalsarraf/git/raidgate/uploader/watch.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

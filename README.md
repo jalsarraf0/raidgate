@@ -44,21 +44,11 @@ Onyxia's Lair wants gear B, damage B, healing B, and tank A. It is one fight, so
 
 ## After the raid
 
-Find `Logs/WoWCombatLog.txt` in the `_forever_` folder. Run the uploader with the server address and the token the raid leader gave you. Give both the log and, if it exists, `WTF/Account/<account>/SavedVariables/RaidGate.lua`. Do not post the token in guild chat screenshots.
+Nothing to type. Enter the dungeon or raid with your group. RaidGate turns the combat log on, names the instance, and opens the window. Roles are chosen from the fight: damage, healing, or damage taken. Click a name only if that guess is wrong.
 
-From this folder, after Barrow Deeps:
+On this computer the log is sent by itself once the file stops growing, which is the gap after a pull. The board at https://raidgate.appnest.cc opens with no token.
 
-```
-python3 uploader/raidgate_upload.py "World of Warcraft/_forever_/Logs/WoWCombatLog.txt" --server https://raidgate.appnest.cc --token TOKEN --next-raid deeps --saved "World of Warcraft/_forever_/WTF/Account/ACCOUNT/SavedVariables/RaidGate.lua"
-```
-
-Use `--next-raid hyjal` after Hyjal Summit, or `--next-raid onyxia` after Onyxia's Lair. The default is `deeps`. `--note` is optional.
-
-Saved variables alone:
-
-```
-python3 uploader/raidgate_upload.py --saved "World of Warcraft/_forever_/WTF/Account/ACCOUNT/SavedVariables/RaidGate.lua" --server https://raidgate.appnest.cc --token TOKEN
-```
+Another computer only needs the addon copied into `_forever_/Interface/AddOns/RaidGate`. The person whose game is recording the raid is the one whose log is sent.
 
 ## The website
 

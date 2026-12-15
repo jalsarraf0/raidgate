@@ -165,7 +165,10 @@
   }
 
   function syncTokenUI() {
-    var showForm = !token || editing || refused;
+    var panel = document.getElementById("token-panel");
+    var show = refused || editing;
+    if (panel) panel.hidden = !show;
+    var showForm = show;
     form.hidden = !showForm;
     saved.hidden = !token || showForm;
   }
@@ -443,13 +446,12 @@
 
   async function fetchOne(url) {
     try {
+      var headers = { Accept: "application/json" };
+      if (token) headers.Authorization = "Bearer " + token;
       var res = await fetch(url, {
         method: "GET",
         cache: "no-store",
-        headers: {
-          Accept: "application/json",
-          Authorization: "Bearer " + token
-        }
+        headers: headers
       });
       if (res.status === 401) return { kind: "refused", status: 401 };
       if (res.status === 404) return { kind: "missing", status: 404 };
@@ -566,5 +568,5 @@
   onTable(peopleRows, "people");
   syncTokenUI();
   render();
-  if (token) load();
+  load();
 })();

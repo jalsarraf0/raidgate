@@ -892,6 +892,9 @@ function RaidGate.DetectPlace()
   if RaidGate.UI and RaidGate.UI.UpdateTitle then
     RaidGate.UI.UpdateTitle()
   end
+  if RaidGate.UI and RaidGate.UI.Show then
+    RaidGate.UI.Show()
+  end
   local shown = name ~= "" and name or "Instance"
   if code then
     RaidGate.Print(shown .. ". Scoring this raid.")

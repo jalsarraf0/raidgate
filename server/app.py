@@ -36,7 +36,12 @@ def _const_eq(left: str, right: str) -> bool:
     return hmac.compare_digest(left_b, right_b)
 
 
-def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
+def require_token(
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
     expected = os.environ.get("RAIDGATE_TOKEN") or ""
     supplied = ""
     if authorization:

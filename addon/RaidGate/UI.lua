@@ -337,6 +337,12 @@ function RaidGate.UI.Restore()
   frame:SetPoint(point, UIParent, relPoint, pos.x or 0, pos.y or 0)
 end
 
+function RaidGate.UI.Show()
+  if RaidGateFrame and RaidGateFrame.Show then
+    RaidGateFrame:Show()
+  end
+end
+
 function RaidGate.UI.Toggle()
   if not RaidGateFrame then
     return

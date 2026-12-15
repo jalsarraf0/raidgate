@@ -234,8 +234,11 @@ class AppTests(unittest.TestCase):
             latest = client.get("/api/v1/reports/latest")
             people = client.get("/api/v1/players")
             one = client.get("/api/v1/reports/1")
-        for response in (missing, wrong, latest, people, one):
+        for response in (missing, wrong):
             self.assertEqual(response.status_code, 401)
+            self.assertNotIn("test-token-value", response.text)
+        for response in (latest, people, one):
+            self.assertNotEqual(response.status_code, 401)
             self.assertNotIn("test-token-value", response.text)
 
     def test_invalid_json_and_empty_log(self):
