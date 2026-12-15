@@ -1,11 +1,12 @@
 -- Records gear and the next raid. The Rust server scores the log.
 
-local JSON_INTERVAL, INSPECT_INTERVAL, INSPECT_TIMEOUT = 30, 1, 2
+local JSON_INTERVAL, INSPECT_INTERVAL, INSPECT_TIMEOUT, TICK = 30, 3, 2, 2
 -- Shirt is slot 4. Tabard is slot 19. Neither is gear.
 local SLOTS = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 }
 local roster = {}
 local nextRaid, booted = "deeps", false
 local lastWrite, lastPlayerRead, inspectAt, inspectCursor = 0, 0, 0, 1
+local dirty = false
 local pendingUnit, pendingGUID, pendingAt = nil, nil, 0
 local entryName, announced = nil, false
 local driver, window, statusText
@@ -398,7 +399,10 @@ local function refreshPlace()
   local partyOrRaid = kind == "party" or kind == "raid"
   if partyOrRaid and name ~= "" then
     local code = mapRaid(name)
-    if code then nextRaid = code end
+    if code and code ~= nextRaid then
+      nextRaid = code
+      dirty = true
+    end
   end
   if partyOrRaid and groupSize() >= 2 then
     if name ~= "" and name ~= entryName then
@@ -456,9 +460,11 @@ local function readUnit(unit, replaceEmpty)
   if linked == 0 or (missed == linked and next(rows) == nil) then return end
   if replaceEmpty or isPlayerUnit(unit) then
     player.items = rows
+    dirty = true
     return
   end
   for slot, row in pairs(rows) do player.items[slot] = row end
+  dirty = true
 end
 
 local function wantInspect(unit)
@@ -523,20 +529,21 @@ local function writeDB(force)
   RAIDGATE_DB.json = encodeState()
   RAIDGATE_DB.updated = stamp()
   lastWrite = at
+  dirty = false
 end
 
 local function tick()
   if not booted then return end
-  refreshPlace()
-  local at = now()
-  if not inCombat() then
-    if at - lastPlayerRead >= 1 then
+  -- Gear reads only while a group is inside an instance, and not during combat.
+  if entryName and not inCombat() then
+    local at = now()
+    if at - lastPlayerRead >= JSON_INTERVAL then
       lastPlayerRead = at
       readUnit("player")
     end
     pumpInspect(at)
   end
-  writeDB(false)
+  if dirty then writeDB(false) end
 end
 
 local function toggleWindow()
@@ -618,13 +625,18 @@ driver:SetSize(1, 1)
 driver:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
 driver:Show()
 createWindow()
-local elapsedWait = 0
-driver:SetScript("OnUpdate", function(_, elapsed)
-  elapsedWait = elapsedWait + (elapsed or 0)
-  if elapsedWait < 0.25 then return end
-  elapsedWait = 0
-  tick()
-end)
+-- A frame OnUpdate runs every rendered frame. A two-second ticker does not.
+if C_Timer and C_Timer.NewTicker then
+  C_Timer.NewTicker(TICK, tick)
+else
+  local elapsedWait = 0
+  driver:SetScript("OnUpdate", function(_, elapsed)
+    elapsedWait = elapsedWait + (elapsed or 0)
+    if elapsedWait < TICK then return end
+    elapsedWait = 0
+    tick()
+  end)
+end
 driver:SetScript("OnEvent", function(_, event, ...)
   local first = ...
   if first == nil then first = arg1 end

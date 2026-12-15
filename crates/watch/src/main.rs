@@ -14,7 +14,9 @@ const USER_AGENT: &str = "RaidGate/1.0";
 const DEFAULT_ROOT: &str =
     "/mnt/nvmer0/Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_forever_";
 const DEFAULT_SERVER: &str = "https://raidgate.appnest.cc";
-const POLL: Duration = Duration::from_secs(2);
+const BUSY_POLL: Duration = Duration::from_secs(5);
+const IDLE_POLL: Duration = Duration::from_secs(20);
+const RESCAN: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_secs(15);
 const READ_CHUNK: u64 = 1024 * 1024;
 
@@ -39,6 +41,8 @@ struct Watcher {
     quiet_since: Option<Instant>,
     flushed: bool,
     last_hash: Option<String>,
+    last_scan: Option<Instant>,
+    busy: bool,
 }
 
 fn main() {
@@ -55,8 +59,10 @@ fn main() {
         std::process::exit(watcher.poll(true));
     }
     loop {
-        watcher.poll(false);
-        std::thread::sleep(POLL);
+        // Sleep 20s when the log is still. Sleep 5s only while new bytes arrive.
+        let _ = watcher.poll(false);
+        let wait = if watcher.busy { BUSY_POLL } else { IDLE_POLL };
+        std::thread::sleep(wait);
     }
 }
 
@@ -99,10 +105,12 @@ impl Watcher {
             quiet_since: None,
             flushed: false,
             last_hash: None,
+            last_scan: None,
+            busy: false,
         }
     }
 
-    fn reset_log(&mut self, path: Option<PathBuf>) {
+    fn reset_log(&mut self, path: Option<PathBuf>, start_at_end: bool) {
         self.log_path = path;
         self.offset = 0;
         self.parser = Parser::new();
@@ -111,14 +119,31 @@ impl Watcher {
         self.seen_size = None;
         self.quiet_since = None;
         self.flushed = false;
+        if start_at_end {
+            if let Some(path) = &self.log_path {
+                if let Ok(meta) = fs::metadata(path) {
+                    self.offset = meta.len();
+                    self.seen_size = Some(self.offset);
+                }
+            }
+        }
     }
 
     /// One poll. `force_quiet` is the `--once` path: the file is already quiet.
     /// Returns 0 when the post succeeded or there was nothing new.
     fn poll(&mut self, force_quiet: bool) -> i32 {
-        let path = newest_log(&self.root);
-        if path != self.log_path {
-            self.reset_log(path);
+        self.busy = false;
+        let due = self
+            .last_scan
+            .map(|start| start.elapsed() >= RESCAN)
+            .unwrap_or(true);
+        if due || self.log_path.is_none() {
+            let path = newest_log(&self.root);
+            self.last_scan = Some(Instant::now());
+            if path != self.log_path {
+                // The running watcher starts at the end. --once reads the file.
+                self.reset_log(path, !force_quiet);
+            }
         }
         let Some(path) = self.log_path.clone() else {
             return 0;
@@ -128,6 +153,7 @@ impl Watcher {
             Err(_) => return 0,
         };
         if self.seen_size != Some(len) {
+            self.busy = true;
             self.quiet_since = Some(Instant::now());
             self.flushed = false;
             if let Err(err) = self.read_new(&path) {
@@ -207,12 +233,6 @@ impl Watcher {
         if summary.fights.is_empty() {
             return 0;
         }
-        // Score is part of this binary's crate contract. Summary has no letter fields.
-        let _letters: usize = summary
-            .fights
-            .iter()
-            .map(|fight| raidgate_score::rate(fight, &summary.gear, &summary.next_raid).len())
-            .sum();
         let body = match serde_json::to_vec(&summary) {
             Ok(body) => body,
             Err(_) => {
