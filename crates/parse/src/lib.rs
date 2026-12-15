@@ -31,6 +31,9 @@ pub struct Parser {
     checked_bom: bool,
     pets: HashMap<String, String>,
     open: Option<OpenFight>,
+    /// World and battlegrounds are not recorded. Unknown still records, so a
+    /// boss log with no zone line keeps its pulls.
+    place: Place,
 }
 
 impl Parser {
@@ -40,6 +43,7 @@ impl Parser {
             checked_bom: false,
             pets: HashMap::new(),
             open: None,
+            place: Place::Unknown,
         }
     }
 
@@ -132,7 +136,10 @@ impl Parser {
             classify(event)
         };
         match action {
+            Action::Zone => self.note_zone(csv, &fields, closed),
             Action::Start => {
+                // A named pull is inside a dungeon or raid, not a battleground.
+                self.place = Place::Instance;
                 if let Some(previous) = self.open.take() {
                     closed.push(previous.into_fight());
                 }
@@ -146,6 +153,9 @@ impl Parser {
                     closed.push(fight.into_fight());
                 }
             }
+            Action::Ignore => {}
+            Action::Summon | Action::Death | Action::Hit(_) | Action::Other
+                if self.place == Place::World => {}
             Action::Summon => {
                 self.remember_summon(csv, &fields);
                 self.ensure_open().note(when);
@@ -158,11 +168,40 @@ impl Parser {
                 self.ensure_open().note(when);
                 self.apply_hit(csv, &fields, kind);
             }
-            Action::Ignore => {}
             Action::Other => {
                 self.ensure_open().note(when);
             }
         }
+    }
+
+    /// The instance flag is the last ZONE_CHANGE number. Battlegrounds and the
+    /// open world use 0, so neither is stored. Dungeon and raid interiors use a
+    /// positive flag.
+    fn note_zone(&mut self, line: &str, fields: &FieldBuf, closed: &mut Vec<Fight>) {
+        let id = fields
+            .get(line, 1)
+            .map(|field| field.as_str().trim().to_string())
+            .unwrap_or_default();
+        let name = fields
+            .get(line, 2)
+            .map(|field| field.as_str().trim().to_string())
+            .unwrap_or_default();
+        let flag = fields
+            .get(line, 3)
+            .map(|field| field.as_str().trim().to_string())
+            .unwrap_or_default();
+        let inside = instance_zone(&id, &name, &flag);
+        if self.place == Place::Instance && !inside {
+            if let Some(open) = self.open.take() {
+                closed.push(open.into_fight());
+            }
+        }
+        if !inside {
+            self.open = None;
+            self.place = Place::World;
+            return;
+        }
+        self.place = Place::Instance;
     }
 
     fn ensure_open(&mut self) -> &mut OpenFight {
@@ -424,15 +463,24 @@ enum Action {
     Death,
     Summon,
     Hit(HitKind),
+    Zone,
     /// Same swing logged a second time. Not a hit and not a timestamp.
     Ignore,
     Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Unknown,
+    Instance,
+    World,
 }
 
 fn classify(event: &str) -> Action {
     match event {
         "ENCOUNTER_START" => Action::Start,
         "ENCOUNTER_END" => Action::End,
+        "ZONE_CHANGE" => Action::Zone,
         "UNIT_DIED" => Action::Death,
         "SPELL_SUMMON" => Action::Summon,
         "SWING_DAMAGE_LANDED" => Action::Ignore,
@@ -567,6 +615,29 @@ fn kind_rank(kind: SpellKind) -> u8 {
         SpellKind::Damage => 0,
         SpellKind::Heal => 1,
     }
+}
+
+fn instance_zone(id: &str, name: &str, flag: &str) -> bool {
+    if battleground(id, name) {
+        return false;
+    }
+    matches!(flag.parse::<u32>(), Ok(value) if value > 0)
+}
+
+fn battleground(id: &str, name: &str) -> bool {
+    const IDS: &[&str] = &["30", "489", "529", "566"];
+    if IDS.contains(&id) {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    [
+        "arathi basin",
+        "warsong gulch",
+        "alterac valley",
+        "eye of the storm",
+    ]
+    .iter()
+    .any(|place| lower.contains(place))
 }
 
 fn encounter_name(line: &str, fields: &FieldBuf) -> String {
@@ -1161,6 +1232,42 @@ mod tests {
             .map(|player| player.damage)
             .sum();
         assert_eq!(outside, 9999 + 8888);
+    }
+
+    #[test]
+    fn world_and_battleground_combat_is_dropped() {
+        let hit = |amount| spell("SPELL_DAMAGE", r#""Aludra-Vashai""#, r#""Imp""#, r#""Fireball""#, amount, 0);
+        let text = [
+            row("21:00:00.000", r#"ZONE_CHANGE,0,"Wetlands",0"#),
+            row("21:00:01.000", &hit(100)),
+            row("21:00:02.000", r#"ZONE_CHANGE,529,"Arathi Basin",0"#),
+            row("21:00:03.000", &hit(200)),
+            row("21:00:04.000", r#"ZONE_CHANGE,3001,"The Shaper's Terrace",1"#),
+            row("21:00:05.000", &hit(300)),
+            row("21:00:06.000", r#"ENCOUNTER_START,3503,"Cinder",1,5,3001"#),
+            row("21:00:07.000", &hit(400)),
+            row("21:00:08.000", r#"ENCOUNTER_END,3503,"Cinder",1,5,1"#),
+            row("21:00:09.000", r#"ZONE_CHANGE,30,"Alterac Valley",1"#),
+            row("21:00:10.000", &hit(500)),
+            row("21:00:11.000", r#"ZONE_CHANGE,0,"Elwynn Forest",0"#),
+            row("21:00:12.000", &hit(600)),
+        ]
+        .concat();
+        let fights = parse_all(&text);
+        let damage: u64 = fights
+            .iter()
+            .flat_map(|fight| fight.players.iter())
+            .map(|player| player.damage)
+            .sum();
+        assert_eq!(damage, 300 + 400);
+        assert_eq!(
+            fights
+                .iter()
+                .map(|fight| fight.zone.as_str())
+                .filter(|zone| !zone.is_empty())
+                .collect::<Vec<_>>(),
+            vec!["Cinder"]
+        );
     }
 
     #[test]

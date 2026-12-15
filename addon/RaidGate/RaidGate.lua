@@ -281,9 +281,14 @@ local function onLoaded()
   lastWrite = now()
 end
 
--- advancedCombatLogging is a cvar. It is not an argument of LoggingCombat.
-local function enableLogging()
-  pcall(LoggingCombat, true)
+-- Combat logging stays off outdoors and in a battleground. The log is on only
+-- while a dungeon or raid group is being recorded.
+local loggingOn = nil
+local function setLogging(on)
+  if loggingOn == on then return end
+  loggingOn = on
+  pcall(LoggingCombat, on)
+  if not on then return end
   if type(C_CVar) == "table" and type(C_CVar.SetCVar) == "function" then
     pcall(C_CVar.SetCVar, "advancedCombatLogging", "1")
   end
@@ -404,7 +409,9 @@ local function refreshPlace()
       dirty = true
     end
   end
-  if partyOrRaid and groupSize() >= 2 then
+  local recording = partyOrRaid and groupSize() >= 2
+  setLogging(recording)
+  if recording then
     if name ~= "" and name ~= entryName then
       if announced then say("Left the instance."); announced = false end
       entryName = name
@@ -602,7 +609,6 @@ local function onEvent(event, first)
   end
   if event == "PLAYER_LOGIN" then
     onLoaded()
-    enableLogging()
     refreshPlace()
     return
   end

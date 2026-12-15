@@ -8,7 +8,7 @@ Gear letters need 12 inspected slots. Fewer than that is "partial", not an F.
 
 B is gear score 784 through 915. A starts at 916. That is a full set of item-level 66 epics, not one good item.
 
-People still outside the instance are not in the log.
+People still outside the instance are not in the log. Outdoor combat and battlegrounds are not on the board.
 
 A fight that is not inside a raid is not an invite. The board says "not a raid". Partial gear, under 12 slots, is not an F.
 

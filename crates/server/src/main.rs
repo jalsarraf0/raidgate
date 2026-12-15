@@ -145,6 +145,7 @@ struct DuplicateOut {
     id: i64,
 }
 
+#[derive(Clone)]
 struct FightHead {
     id: i64,
     zone: String,
@@ -228,7 +229,7 @@ impl Memory {
     }
 
     fn latest(&self) -> Option<FightOut> {
-        let id = choose_latest(&self.heads())?.id;
+        let id = choose_latest(&instance_fights(&self.heads()))?.id;
         self.fights.iter().find(|fight| fight.id == id).cloned()
     }
 
@@ -248,8 +249,15 @@ impl Memory {
     }
 
     fn players(&self) -> Vec<PlayerOut> {
+        let allowed: HashSet<i64> = instance_fights(&self.heads())
+            .into_iter()
+            .map(|fight| fight.id)
+            .collect();
         let mut by_name = HashMap::<String, PlayerOut>::new();
         for fight in &self.fights {
+            if !allowed.contains(&fight.id) {
+                continue;
+            }
             for player in &fight.players {
                 by_name.insert(player.name.clone(), player.clone());
             }
@@ -615,13 +623,11 @@ fn batch_of(rows: &[FightHead]) -> Vec<&FightHead> {
     vec![newest]
 }
 
-/// Newest upload that names a boss. A later world-only upload does not replace it.
-/// When every upload is world combat, the newest one is used.
+/// Newest upload that names a boss. World and battleground uploads are left out.
 fn named_run(rows: &[FightHead]) -> Vec<&FightHead> {
     let mut order: Vec<&FightHead> = rows.iter().collect();
     order.sort_by_key(|row| std::cmp::Reverse(row.id));
     let mut seen = HashSet::<String>::new();
-    let mut fallback = Vec::new();
     for row in order {
         let key = match hash_base(&row.sha) {
             Some(base) => base.to_string(),
@@ -639,14 +645,39 @@ fn named_run(rows: &[FightHead]) -> Vec<&FightHead> {
             }
             None => vec![row],
         };
-        if fallback.is_empty() {
-            fallback = batch.clone();
-        }
         if batch.iter().any(|item| zone_present(&item.zone)) {
             return batch;
         }
     }
-    fallback
+    // A world or battleground upload has no boss name. Leave it off the board.
+    Vec::new()
+}
+
+/// Fights from uploads that named a boss. A world or battleground upload is omitted.
+fn instance_fights(rows: &[FightHead]) -> Vec<FightHead> {
+    let mut groups: HashMap<String, Vec<FightHead>> = HashMap::new();
+    let mut order = Vec::new();
+    for row in rows {
+        let key = match hash_base(&row.sha) {
+            Some(base) => base.to_string(),
+            None => format!("row:{}", row.id),
+        };
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+        }
+        groups.entry(key).or_default().push(row.clone());
+    }
+    let mut kept = Vec::new();
+    for key in order {
+        let Some(group) = groups.remove(&key) else {
+            continue;
+        };
+        if group.iter().any(|row| zone_present(&row.zone)) {
+            kept.extend(group);
+        }
+    }
+    kept.sort_by_key(|row| row.id);
+    kept
 }
 
 fn choose_latest(rows: &[FightHead]) -> Option<&FightHead> {
@@ -924,6 +955,7 @@ async fn pg_latest(client: &Client) -> Result<Option<FightOut>, StoreError> {
             sha: row.get(4),
         })
         .collect();
+    let heads = instance_fights(&heads);
     let Some(chosen) = choose_latest(&heads) else {
         return Ok(None);
     };
@@ -962,6 +994,7 @@ async fn pg_run(client: &Client) -> Result<Option<RunOut>, StoreError> {
             sha: row.get(4),
         })
         .collect();
+    let heads = instance_fights(&heads);
     let batch = named_run(&heads);
     if batch.is_empty() {
         return Ok(None);
@@ -991,10 +1024,32 @@ async fn load_fight_rows(client: &Client, fight_id: i64) -> Result<Vec<PlayerOut
 }
 
 async fn pg_players(client: &Client) -> Result<Vec<PlayerOut>, StoreError> {
-    let sql =
-        format!("SELECT DISTINCT ON (name) {PLAYER_COLUMNS} FROM rg_row ORDER BY name, id DESC");
+    let heads = client
+        .query(
+            "SELECT id, COALESCE(zone, ''), COALESCE(next_raid, ''), COALESCE(seconds, 0), COALESCE(body_sha256, '') FROM rg_fight",
+            &[] as &[&(dyn ToSql + Sync)],
+        )
+        .await
+        .map_err(StoreError::Postgres)?;
+    let heads: Vec<FightHead> = heads
+        .iter()
+        .map(|row| FightHead {
+            id: row.get(0),
+            zone: row.get(1),
+            next_raid: row.get(2),
+            seconds: row.get(3),
+            sha: row.get(4),
+        })
+        .collect();
+    let ids: Vec<i64> = instance_fights(&heads).into_iter().map(|fight| fight.id).collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT DISTINCT ON (name) {PLAYER_COLUMNS} FROM rg_row WHERE fight_id = ANY($1) ORDER BY name, id DESC"
+    );
     let rows = client
-        .query(&sql, &[] as &[&(dyn ToSql + Sync)])
+        .query(&sql, &[&ids])
         .await
         .map_err(StoreError::Postgres)?;
     Ok(rows.iter().map(player_from_row).collect())
@@ -1302,9 +1357,18 @@ mod tests {
         let run = body_json(send(app.clone(), get("/api/v1/runs/latest")).await).await;
         assert_eq!(run["fights"][0]["zone"], "Cinder");
         assert_eq!(run["fights"][0]["players"][0]["name"], "Aludra");
-        let latest = body_json(send(app, get("/api/v1/fights/latest")).await).await;
-        assert_eq!(latest["players"][0]["name"], "Scout");
-        assert!(latest["zone"].as_str().unwrap_or("x").trim().is_empty());
+        let latest = body_json(send(app.clone(), get("/api/v1/fights/latest")).await).await;
+        assert_eq!(latest["zone"], "Cinder");
+        assert_eq!(latest["players"][0]["name"], "Aludra");
+        let people = body_json(send(app, get("/api/v1/players")).await).await;
+        let names: Vec<&str> = people["players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|player| player["name"].as_str())
+            .collect();
+        assert!(names.contains(&"Aludra"));
+        assert!(!names.contains(&"Scout"));
     }
 
     #[tokio::test]
@@ -1354,9 +1418,17 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
-        let latest = body_json(send(world_only, get("/api/v1/fights/latest")).await).await;
-        assert_eq!(latest["players"][0]["name"], "Newer");
-        assert!(latest["zone"].as_str().unwrap_or("x").trim().is_empty());
+        let latest = body_json(send(world_only.clone(), get("/api/v1/fights/latest")).await).await;
+        assert_eq!(latest["zone"], "Barrow Deeps");
+        assert_eq!(latest["players"][0]["name"], "Alden");
+        let people = body_json(send(world_only, get("/api/v1/players")).await).await;
+        let names: Vec<&str> = people["players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|player| player["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["Alden"]);
     }
 
     #[tokio::test]
