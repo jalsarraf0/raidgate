@@ -236,11 +236,10 @@
     if (sub) aside.appendChild(el("p", "muted", sub));
 
     var scores = el("div", "scores");
-    [
-      ["Damage score", player.dpsScore],
-      ["Healing score", player.healScore],
-      ["Tank score", player.tankScore]
-    ].forEach(function (pair) {
+    var scorePairs = player.dpsScore == null && player.damage != null
+      ? [["Damage", player.damage], ["Healing", player.healing], ["Taken", player.damageTaken]]
+      : [["Damage score", player.dpsScore], ["Healing score", player.healScore], ["Tank score", player.tankScore]];
+    scorePairs.forEach(function (pair) {
       var box = document.createElement("div");
       box.appendChild(el("span", "k", pair[0]));
       box.appendChild(el("span", "num", fmt(pair[1])));
@@ -431,6 +430,140 @@
     if (run.nextRaid && !report.nextRaid) report.nextRaid = run.nextRaid;
   }
 
+  function majority(counts) {
+    var best = "";
+    var seen = -1;
+    Object.keys(counts).forEach(function (key) {
+      if (counts[key] > seen) {
+        seen = counts[key];
+        best = key;
+      }
+    });
+    return best;
+  }
+
+  function dropTwo(letter) {
+    var order = ["F", "D", "C", "B", "A", "S", "S+"];
+    var index = order.indexOf(letter);
+    if (index < 0) return "F";
+    return order[Math.max(0, index - 2)];
+  }
+
+  function rankLetter(value, peers, deaths) {
+    if (!value) return "F";
+    var higher = {};
+    peers.forEach(function (sample) {
+      if (sample > value) higher[sample] = true;
+    });
+    var ahead = Object.keys(higher).length;
+    var letter = ahead === 0 ? "A" : ahead === 1 ? "B" : ahead === 2 ? "C" : "F";
+    return deaths >= 3 ? dropTwo(letter) : letter;
+  }
+
+  function namedBosses(fights) {
+    return (fights || []).filter(function (fight) {
+      return String(fight.zone || "").trim();
+    });
+  }
+
+  function runPeople(fights) {
+    var bosses = namedBosses(fights);
+    if (!bosses.length) return [];
+    var seconds = bosses.reduce(function (sum, fight) {
+      return sum + (Number(fight.seconds) || 0);
+    }, 0);
+    if (seconds <= 0) seconds = 1;
+    var by = {};
+    bosses.forEach(function (fight) {
+      (fight.players || []).forEach(function (player) {
+        if (!player.name) return;
+        var row = by[player.name];
+        if (!row) {
+          row = {
+            name: player.name,
+            realm: player.realm || "",
+            class: player.class || "",
+            gearScore: player.gearScore,
+            gearTier: player.gearTier || "",
+            damage: 0,
+            healing: 0,
+            overheal: 0,
+            damageTaken: 0,
+            deaths: 0,
+            roles: {},
+            invites: { yes: 0, backup: 0, no: 0, skip: 0, n: 0 }
+          };
+          by[player.name] = row;
+        }
+        row.damage += Number(player.damage) || 0;
+        row.healing += Number(player.healing) || 0;
+        row.overheal += Number(player.overheal) || 0;
+        row.damageTaken += Number(player.damageTaken) || 0;
+        row.deaths += Number(player.deaths) || 0;
+        var role = String(player.role || "").toLowerCase();
+        if (role) row.roles[role] = (row.roles[role] || 0) + 1;
+        var invite = String(player.invite || "").toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(row.invites, invite)) row.invites[invite] += 1;
+        row.invites.n += 1;
+        if (player.class) row.class = player.class;
+        if (player.realm) row.realm = player.realm;
+        if (player.gearScore != null) {
+          row.gearScore = player.gearScore;
+          row.gearTier = player.gearTier || "";
+        }
+      });
+    });
+    var list = Object.keys(by).map(function (name) { return by[name]; });
+    list.forEach(function (row) {
+      var role = majority(row.roles) || "dps";
+      row.role = role;
+      row.dps = row.damage / seconds;
+      row.hps = row.healing / seconds;
+      row.dtps = row.damageTaken / seconds;
+      function peers(metric, want) {
+        return list.filter(function (other) {
+          return majority(other.roles) === want;
+        }).map(function (other) { return other[metric]; });
+      }
+      var inRole = function (want) { return role === want; };
+      row.dpsTier = inRole("dps") ? rankLetter(row.damage, peers("damage", "dps"), row.deaths) : (row.damage > 0 && row.deaths < 3 ? "A" : row.damage > 0 ? "C" : "F");
+      row.healTier = inRole("healer") ? rankLetter(row.healing, peers("healing", "healer"), row.deaths) : (row.healing > 0 && row.deaths < 3 ? "A" : row.healing > 0 ? "C" : "F");
+      row.tankTier = inRole("tank") ? rankLetter(row.damageTaken, peers("damageTaken", "tank"), row.deaths) : (row.damageTaken > 0 && row.deaths < 3 ? "A" : row.damageTaken > 0 ? "C" : "F");
+      var inv = row.invites;
+      if (inv.n && inv.yes === inv.n) row.invite = "yes";
+      else if (inv.no) row.invite = "no";
+      else if (inv.backup || inv.yes) row.invite = "backup";
+      else row.invite = "skip";
+      var seen = row.roles[role] || 0;
+      var totalDamage = list.reduce(function (sum, other) { return sum + other.damage; }, 0);
+      var share = totalDamage ? Math.round(100 * row.damage / totalDamage) : 0;
+      row.analysis = [
+        row.name + " across " + bosses.length + " bosses: " + fmtInt(row.damage) + " damage (" + share + "% of the run), " + fmtInt(row.healing) + " healing, " + fmtInt(row.damageTaken) + " damage taken, " + row.deaths + " deaths.",
+        "Marked " + roleLabel(role).toLowerCase() + " on " + seen + " of " + bosses.length + " bosses.",
+        "Invite is " + row.invite + ". " + inv.yes + " yes, " + inv.backup + " backup, " + inv.no + " no."
+      ];
+      if (!row.gearTier) {
+        row.analysis.push("Gear inspect is still partial, so this cannot be a yes.");
+      } else {
+        row.analysis.push("Gear score " + fmtInt(row.gearScore) + " is " + row.gearTier + ".");
+      }
+      row.rubricReasons = [inv.yes + " of " + bosses.length + " bosses are yes."];
+      row.dpsScore = null;
+      row.healScore = null;
+      row.tankScore = null;
+    });
+    list.sort(function (a, b) {
+      return (b.damage - a.damage) || a.name.localeCompare(b.name);
+    });
+    return list;
+  }
+
+  function rosterForRun() {
+    if (!run || !Array.isArray(run.fights)) return null;
+    var built = runPeople(run.fights);
+    return built.length ? built : null;
+  }
+
   function runSentence(fights) {
     var bosses = fights.filter(function (fight) { return String(fight.zone || "").trim(); });
     var list = bosses.length ? bosses : fights;
@@ -506,10 +639,11 @@
     renderRun();
     renderHeader();
     var raidList = report && Array.isArray(report.players) ? report.players : [];
+    var roster = rosterForRun() || people;
     var raidMode = sectionVisibility(raidOutcome, raidList);
-    var peopleMode = sectionVisibility(peopleOutcome, people);
+    var peopleMode = sectionVisibility(rosterForRun() ? { kind: "ok" } : peopleOutcome, roster);
     var raidPlayer = findPlayer(raidList, pick.raid);
-    var person = findPlayer(people, pick.people);
+    var person = findPlayer(roster, pick.people);
     if (!raidPlayer) pick.raid = null;
     if (!person) pick.people = null;
 
@@ -529,7 +663,7 @@
       mountDetail(raidBoard, raidRows, raidDetail, null);
     }
     if (peopleMode === "table") {
-      drawRows(peopleRows, people, true, pick.people);
+      drawRows(peopleRows, roster, false, pick.people);
       fillDetail(peopleDetail, person);
       mountDetail(peopleBoard, peopleRows, peopleDetail, pick.people);
     } else {

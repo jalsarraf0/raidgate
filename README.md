@@ -2,7 +2,7 @@
 
 Copy `addon/RaidGate` into `World of Warcraft/_forever_/Interface/AddOns/RaidGate`. Enable it. Log in. Zone in with the group. The window says Recording. You do not type commands.
 
-The board https://raidgate.appnest.cc charts the whole run: damage, healing, damage taken, and the invite on each boss. Click a boss, then click a name. World combat after the run does not replace those charts. The recorder on the game machine stays quiet between pulls.
+The board https://raidgate.appnest.cc charts the whole run: damage, healing, damage taken, and the invite on each boss. Click a boss for that pull. The lower table adds every boss in the run together. World combat and battlegrounds stay off the board. The recorder on the game machine stays quiet between pulls.
 
 Gear letters need 12 inspected slots. Fewer than that is "partial", not an F.
 

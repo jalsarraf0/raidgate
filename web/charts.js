@@ -20,8 +20,23 @@
   }
 
   function zoneOf(fight) {
+    if (fight && fight.chartZone) return fight.chartZone;
     var zone = String((fight && fight.zone) || "").trim();
     return zone || "trash";
+  }
+
+  function labelGaps(fights) {
+    var upcoming = "";
+    var index;
+    for (index = fights.length - 1; index >= 0; index -= 1) {
+      var zone = String(fights[index].zone || "").trim();
+      if (zone) {
+        fights[index].chartZone = zone;
+        upcoming = zone;
+      } else {
+        fights[index].chartZone = upcoming ? "Before " + upcoming : "Trash";
+      }
+    }
   }
 
   function named(fight) {
@@ -364,7 +379,9 @@
 
   function draw(root, fights, state) {
     var readout = el("p", "readout", "Hover a bar. Click a boss to open that score.");
-    var shown = (fights || []).filter(function (fight) {
+    var source = fights || [];
+    labelGaps(source);
+    var shown = source.filter(function (fight) {
       return state && state.namedOnly ? named(fight) : true;
     });
     root.replaceChildren(readout);
