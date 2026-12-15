@@ -249,13 +249,10 @@ impl Memory {
     }
 
     fn players(&self) -> Vec<PlayerOut> {
-        let allowed: HashSet<i64> = instance_fights(&self.heads())
-            .into_iter()
-            .map(|fight| fight.id)
-            .collect();
         let mut by_name = HashMap::<String, PlayerOut>::new();
         for fight in &self.fights {
-            if !allowed.contains(&fight.id) {
+            // Blank zones are outdoor, battleground, or the walk between bosses.
+            if !zone_present(&fight.zone) {
                 continue;
             }
             for player in &fight.players {
@@ -1024,32 +1021,13 @@ async fn load_fight_rows(client: &Client, fight_id: i64) -> Result<Vec<PlayerOut
 }
 
 async fn pg_players(client: &Client) -> Result<Vec<PlayerOut>, StoreError> {
-    let heads = client
-        .query(
-            "SELECT id, COALESCE(zone, ''), COALESCE(next_raid, ''), COALESCE(seconds, 0), COALESCE(body_sha256, '') FROM rg_fight",
-            &[] as &[&(dyn ToSql + Sync)],
-        )
-        .await
-        .map_err(StoreError::Postgres)?;
-    let heads: Vec<FightHead> = heads
-        .iter()
-        .map(|row| FightHead {
-            id: row.get(0),
-            zone: row.get(1),
-            next_raid: row.get(2),
-            seconds: row.get(3),
-            sha: row.get(4),
-        })
-        .collect();
-    let ids: Vec<i64> = instance_fights(&heads).into_iter().map(|fight| fight.id).collect();
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
     let sql = format!(
-        "SELECT DISTINCT ON (name) {PLAYER_COLUMNS} FROM rg_row WHERE fight_id = ANY($1) ORDER BY name, id DESC"
+        "SELECT DISTINCT ON (name) {PLAYER_COLUMNS} FROM rg_row \
+         WHERE fight_id IN (SELECT id FROM rg_fight WHERE btrim(COALESCE(zone, '')) <> '') \
+         ORDER BY name, id DESC"
     );
     let rows = client
-        .query(&sql, &[&ids])
+        .query(&sql, &[] as &[&(dyn ToSql + Sync)])
         .await
         .map_err(StoreError::Postgres)?;
     Ok(rows.iter().map(player_from_row).collect())
@@ -1386,6 +1364,14 @@ mod tests {
         assert_eq!(latest["zone"], "Barrow Deeps");
         assert_eq!(latest["players"][0]["name"], "Alden");
         assert_ne!(latest["id"], posted["id"]);
+        let people = body_json(send(app.clone(), get("/api/v1/players")).await).await;
+        let names: Vec<&str> = people["players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|player| player["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["Alden"]);
 
         let again = send(app.clone(), post_summary(Some("secret"), body)).await;
         assert_eq!(again.status(), StatusCode::OK);
