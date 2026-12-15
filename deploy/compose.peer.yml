@@ -1,5 +1,6 @@
-# Postgres only, for the second host. The volume lives in that host's Docker
-# data-root. Publish on localhost and Tailscale, not on the public internet.
+# Full RaidGate host. The volume lives in that host's Docker data-root.
+# The site is published only on localhost. Cloudflare on this host reaches it.
+# Postgres is also on Tailscale so the logging machine can run the Grok coach.
 
 name: raidgate
 
@@ -15,6 +16,19 @@ services:
     ports:
       - "127.0.0.1:5436:5432"
       - "${TS_BIND}:5436:5432"
+    restart: unless-stopped
+
+  api:
+    build:
+      context: /home/jalsarraf/git/raidgate
+      dockerfile: server/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://raidgate:${POSTGRES_PASSWORD}@postgres:5432/raidgate
+      RAIDGATE_TOKEN: ${RAIDGATE_TOKEN}
+    ports:
+      - "127.0.0.1:8791:8791"
+    depends_on:
+      - postgres
     restart: unless-stopped
 
 volumes:

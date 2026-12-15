@@ -21,7 +21,7 @@ import urllib.request
 import uuid
 
 HOST = "raidgate.appnest.cc"
-SERVICE = "http://100.107.121.5:8791"
+SERVICE = "http://127.0.0.1:8791"
 
 
 def load_cert() -> dict:

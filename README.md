@@ -52,7 +52,7 @@ Another computer only needs the addon copied into `_forever_/Interface/AddOns/Ra
 
 ## The website
 
-Open https://raidgate.appnest.cc . Paste the token once. Click a name to read the Grok note. Filters: All, Damage, Healers, Tanks.
+Open https://raidgate.appnest.cc . Click a name to read the Grok note. Filters: All, Damage, Healers, Tanks.
 
 ## Privacy
 
@@ -62,16 +62,8 @@ The site stores character names, gear, and combat numbers. Do not send account p
 
 This is for the person who hosts it.
 
-On dominus-nobara the API and Postgres run in Docker. Their files stay on `/mnt/nvmer0/services/raidgate`. The token and the database password live in that folder's `.env`. That file is not in git.
+The site and the database run on Amarillo. Docker data stays in Amarillo's Docker data-root. Dominus only records the game and sends the log to https://raidgate.appnest.cc. The token and the database password live in Amarillo's env file, not in git.
 
-```
-bash deploy/up.sh
-```
+On Amarillo the stack is `deploy/compose.peer.yml`. The API listens on `127.0.0.1:8791`, and the Cloudflare tunnel on that host publishes it.
 
-Grok must already be logged in with grok.com. Do not set an xAI API key. The coach drops billed API keys from the environment. After a log is stored, run:
-
-```
-python3 coach/worker.py --once
-```
-
-That writes the note and, when `PEER_DATABASE_URL` is set, copies new raids to the other host. The copy is meant for amarillo. Guild members open https://raidgate.appnest.cc , paste the token, and click a name.
+Grok is logged in on the machine that records the game. That coach writes straight into the Amarillo database. Do not set an xAI API key. The coach drops billed API keys from the environment. Guild members open https://raidgate.appnest.cc and click a name.
