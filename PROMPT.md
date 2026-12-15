@@ -1,4 +1,6 @@
-# Prompt for the next RaidGate pass (1.1)
+# Prompt for the next RaidGate pass
+
+The board is 1.2. `GET /api/v1/runs/latest` returns the newest upload, oldest fight first. The page charts that run in `web/charts.js`. The addon and the watcher stay light: no per-frame work, and the watcher sleeps between polls. Do not move chart work into the game client.
 
 You are finishing RaidGate, a WoW Forever recorder. The game addon is Lua. Everything else is Rust. Hosting is on Amarillo. This machine only tails the combat log and POSTs a summary to https://raidgate.appnest.cc/api/v1/fights with User-Agent `RaidGate/1.0` and the bearer token. Do not print the token. Do not upload the raw log.
 

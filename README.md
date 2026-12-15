@@ -1,8 +1,8 @@
-# RaidGate 1.1 for WoW Forever
+# RaidGate 1.2 for WoW Forever
 
 Copy `addon/RaidGate` into `World of Warcraft/_forever_/Interface/AddOns/RaidGate`. Enable it. Log in. Zone in with the group. The window says Recording. You do not type commands.
 
-The board https://raidgate.appnest.cc shows the analysis. Click a name.
+The board https://raidgate.appnest.cc charts the whole run: damage, healing, damage taken, and the invite on each boss. Click a boss, then click a name. The recorder on the game machine stays quiet between pulls.
 
 Gear letters need 12 inspected slots. Fewer than that is "partial", not an F.
 

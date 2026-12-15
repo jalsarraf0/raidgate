@@ -326,6 +326,103 @@ tr.detail-row td {
   outline-offset: 2px;
 }
 
+.hint { margin: 6px 0 0; font-size: 14px; }
+
+.chart-card {
+  margin-top: 12px;
+  padding: 12px 12px 10px;
+  background: #221c14;
+  border: 1px solid #3a3124;
+}
+
+.chart-card h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #e0c48a;
+}
+
+.chart-scroll { overflow-x: auto; }
+
+.chart-scroll svg { display: block; min-width: 100%; }
+
+.chart-legend, .totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 8px;
+}
+
+.legend-item, .hbar-name, .hbar-num {
+  font-size: 13px;
+  color: #f3ead7;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  vertical-align: -1px;
+}
+
+.readout {
+  min-height: 1.4em;
+  margin: 10px 0 0;
+  color: #cbbfa6;
+  font-size: 14px;
+}
+
+.totals { align-items: flex-start; }
+
+.total-block {
+  flex: 1 1 280px;
+  min-width: 240px;
+}
+
+.hbar {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr) 3.2em;
+  gap: 8px;
+  align-items: center;
+  margin-top: 4px;
+}
+
+.hbar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.hbar-track {
+  display: block;
+  height: 10px;
+  background: #14120e;
+  border: 1px solid #3a3124;
+}
+
+.hbar-fill { display: block; height: 100%; }
+
+.hbar-num { text-align: right; font-variant-numeric: tabular-nums; }
+
+.invite-grid { min-width: 100%; }
+
+.invite-grid th, .invite-grid td { text-align: center; }
+
+.invite-grid th:first-child, .invite-grid td:first-child { text-align: left; }
+
+.boss-link {
+  padding: 4px 6px;
+  background: transparent;
+  border: 0;
+  color: #cbbfa6;
+  font-size: 12px;
+}
+
+.boss-link[aria-pressed="true"] { color: #f0c14a; }
+
+.cell-yes { background: #1c2918; color: #d7e7c8; font-weight: 700; }
+.cell-backup { background: #2a2114; color: #f0c14a; font-weight: 700; }
+.cell-no { background: #2a1814; color: #e0b0a0; font-weight: 700; }
+.cell-skip, .cell-empty { color: #8a8172; }
+
 @media (min-width: 1600px) {
   .board.has-side {
     display: grid;

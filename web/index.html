@@ -11,7 +11,7 @@
     <header class="mast panel">
       <div class="clip" aria-hidden="true"><span></span><span></span></div>
       <h1>RaidGate</h1>
-      <p class="edition">WoW Forever · 1.1</p>
+      <p class="edition">WoW Forever · 1.2</p>
       <p id="raid-meta" class="meta"></p>
       <p id="raid-sub" class="submeta"></p>
     </header>
@@ -39,8 +39,19 @@
       <button type="button" data-filter="tank" aria-pressed="false">Tanks</button>
     </nav>
 
+    <section id="run-section" hidden>
+      <h2>This run</h2>
+      <p id="run-meta" class="submeta"></p>
+      <p class="hint">The letters on a pull are ranks inside that pull. Gear letters use the gear-score bands.</p>
+      <div class="filters" aria-label="Which fights to chart">
+        <button type="button" id="scope-bosses" aria-pressed="true">Bosses</button>
+        <button type="button" id="scope-all" aria-pressed="false">Bosses and trash</button>
+      </div>
+      <div id="run-charts"></div>
+    </section>
+
     <section aria-labelledby="raid-heading">
-      <h2 id="raid-heading">Latest raid</h2>
+      <h2 id="raid-heading">Selected fight</h2>
       <div class="board" id="raid-board">
         <div class="table-wrap" id="raid-wrap">
           <table>
@@ -125,6 +136,7 @@
       </div>
     </section>
   </div>
+  <script src="charts.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

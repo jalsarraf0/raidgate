@@ -18,8 +18,11 @@
   var filter = "all";
   var report = null;
   var people = [];
+  var run = null;
   var raidOutcome = null;
   var peopleOutcome = null;
+  var namedOnly = true;
+  var selectedId = null;
   var pick = { raid: null, people: null };
   var loadGen = 0;
   var wideQuery = window.matchMedia("(min-width: 1600px)");
@@ -41,6 +44,9 @@
   var peopleBoard = document.getElementById("people-board");
   var raidDetail = document.getElementById("raid-detail");
   var peopleDetail = document.getElementById("people-detail");
+  var runSection = document.getElementById("run-section");
+  var runMeta = document.getElementById("run-meta");
+  var runCharts = document.getElementById("run-charts");
 
   function readToken() {
     try {
@@ -388,8 +394,98 @@
     var sub = [];
     var when = fmtTime(report.receivedAt);
     if (when) sub.push("Received " + when);
+    if (typeof report.seconds === "number" && report.seconds > 0) sub.push(fmt(report.seconds) + " seconds");
     if (report.duplicate) sub.push("Duplicate upload.");
     subEl.textContent = sub.join(" \u00b7 ");
+  }
+
+  function asRun(data) {
+    if (!data || typeof data !== "object" || !Array.isArray(data.fights)) return null;
+    return data;
+  }
+
+  function featuredId(fights) {
+    var index;
+    for (index = fights.length - 1; index >= 0; index -= 1) {
+      if (String(fights[index].zone || "").trim()) return fights[index].id;
+    }
+    return fights.length ? fights[fights.length - 1].id : null;
+  }
+
+  function applySelection() {
+    if (!run || !run.fights.length) return;
+    var chosen = null;
+    var index;
+    for (index = 0; index < run.fights.length; index += 1) {
+      if (run.fights[index].id === selectedId) chosen = run.fights[index];
+    }
+    if (!chosen) {
+      var id = featuredId(run.fights);
+      for (index = 0; index < run.fights.length; index += 1) {
+        if (run.fights[index].id === id) chosen = run.fights[index];
+      }
+    }
+    if (!chosen) return;
+    selectedId = chosen.id;
+    report = chosen;
+    if (run.nextRaid && !report.nextRaid) report.nextRaid = run.nextRaid;
+  }
+
+  function runSentence(fights) {
+    var bosses = fights.filter(function (fight) { return String(fight.zone || "").trim(); });
+    var list = bosses.length ? bosses : fights;
+    var deaths = 0;
+    var by = {};
+    list.forEach(function (fight) {
+      (fight.players || []).forEach(function (player) {
+        if (!player.name) return;
+        deaths += Number(player.deaths) || 0;
+        var row = by[player.name] || { yes: 0, backup: 0, no: 0, n: 0 };
+        var invite = String(player.invite || "").toLowerCase();
+        if (invite === "yes" || invite === "backup" || invite === "no") row[invite] += 1;
+        row.n += 1;
+        by[player.name] = row;
+      });
+    });
+    var yes = [];
+    var backup = [];
+    var no = [];
+    Object.keys(by).sort().forEach(function (name) {
+      var row = by[name];
+      if (row.n && row.yes === row.n) yes.push(name);
+      else if (row.no) no.push(name);
+      else if (row.backup) backup.push(name);
+    });
+    var bits = [
+      bosses.length + (bosses.length === 1 ? " boss" : " bosses"),
+      deaths + (deaths === 1 ? " death" : " deaths")
+    ];
+    if (yes.length) bits.push(yes.join(", ") + (yes.length === 1 ? " is yes on every boss" : " are yes on every boss"));
+    if (backup.length) bits.push(backup.join(", ") + (backup.length === 1 ? " stays backup" : " stay backup"));
+    if (no.length) bits.push(no.join(", ") + (no.length === 1 ? " has a no" : " have a no"));
+    var next = zoneName((run && run.nextRaid) || (report && report.nextRaid));
+    if (next) bits.push("Next " + next);
+    return bits.join(". ") + ".";
+  }
+
+  function renderRun() {
+    var fights = run && Array.isArray(run.fights) ? run.fights : [];
+    if (runSection) runSection.hidden = fights.length < 1;
+    if (!fights.length || !runCharts) return;
+    if (runMeta) runMeta.textContent = runSentence(fights);
+    if (window.RaidGateCharts) {
+      RaidGateCharts.draw(runCharts, fights, {
+        namedOnly: namedOnly,
+        selectedId: selectedId,
+        onSelect: function (fight) {
+          if (!fight || fight.id === selectedId) return;
+          selectedId = fight.id;
+          pick.raid = null;
+          applySelection();
+          render();
+        }
+      });
+    }
   }
 
   function sectionVisibility(outcome, list) {
@@ -402,6 +498,7 @@
   }
 
   function render() {
+    renderRun();
     renderHeader();
     var raidList = report && Array.isArray(report.players) ? report.players : [];
     var raidMode = sectionVisibility(raidOutcome, raidList);
@@ -497,7 +594,8 @@
     setStatus(["Loading."], false);
     var pair = await Promise.all([
       fetchOne("/api/v1/fights/latest"),
-      fetchOne("/api/v1/players")
+      fetchOne("/api/v1/players"),
+      fetchOne("/api/v1/runs/latest")
     ]);
     if (gen !== loadGen) return;
     raidOutcome = pair[0];
@@ -505,7 +603,10 @@
     refused = raidOutcome.kind === "refused" || peopleOutcome.kind === "refused";
     report = raidOutcome.kind === "ok" ? asReport(raidOutcome.data) : null;
     people = peopleOutcome.kind === "ok" ? asPeople(peopleOutcome.data) : [];
+    run = pair[2].kind === "ok" ? asRun(pair[2].data) : null;
     if (report && !Array.isArray(report.players)) report.players = [];
+    selectedId = null;
+    if (run) applySelection();
     pick.raid = null;
     pick.people = null;
     syncTokenUI();
@@ -533,10 +634,24 @@
     });
   }
 
-  document.querySelectorAll(".filters button").forEach(function (button) {
+  function setScope(bossesOnly) {
+    namedOnly = bossesOnly;
+    var bosses = document.getElementById("scope-bosses");
+    var all = document.getElementById("scope-all");
+    if (bosses) bosses.setAttribute("aria-pressed", bossesOnly ? "true" : "false");
+    if (all) all.setAttribute("aria-pressed", bossesOnly ? "false" : "true");
+    render();
+  }
+
+  var scopeBosses = document.getElementById("scope-bosses");
+  var scopeAll = document.getElementById("scope-all");
+  if (scopeBosses) scopeBosses.addEventListener("click", function () { setScope(true); });
+  if (scopeAll) scopeAll.addEventListener("click", function () { setScope(false); });
+
+  document.querySelectorAll(".filters button[data-filter]").forEach(function (button) {
     button.addEventListener("click", function () {
       filter = button.getAttribute("data-filter");
-      document.querySelectorAll(".filters button").forEach(function (other) {
+      document.querySelectorAll(".filters button[data-filter]").forEach(function (other) {
         other.setAttribute("aria-pressed", other === button ? "true" : "false");
       });
       render();

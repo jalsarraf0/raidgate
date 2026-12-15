@@ -133,6 +133,13 @@ struct PlayersOut {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunOut {
+    next_raid: String,
+    fights: Vec<FightOut>,
+}
+
+#[derive(Serialize)]
 struct DuplicateOut {
     duplicate: bool,
     id: i64,
@@ -207,9 +214,8 @@ impl Memory {
         Outcome::Created(last.expect("at least one fight"))
     }
 
-    fn latest(&self) -> Option<FightOut> {
-        let heads: Vec<FightHead> = self
-            .fights
+    fn heads(&self) -> Vec<FightHead> {
+        self.fights
             .iter()
             .map(|fight| FightHead {
                 id: fight.id,
@@ -218,9 +224,27 @@ impl Memory {
                 seconds: fight.seconds,
                 sha: fight.body_sha256.clone(),
             })
-            .collect();
-        let id = choose_latest(&heads)?.id;
+            .collect()
+    }
+
+    fn latest(&self) -> Option<FightOut> {
+        let id = choose_latest(&self.heads())?.id;
         self.fights.iter().find(|fight| fight.id == id).cloned()
+    }
+
+    fn run(&self) -> Option<RunOut> {
+        let heads = self.heads();
+        let batch = batch_of(&heads);
+        if batch.is_empty() {
+            return None;
+        }
+        let mut fights = Vec::new();
+        for head in batch {
+            if let Some(fight) = self.fights.iter().find(|fight| fight.id == head.id) {
+                fights.push(fight.clone());
+            }
+        }
+        Some(run_from(fights))
     }
 
     fn players(&self) -> Vec<PlayerOut> {
@@ -310,6 +334,19 @@ impl Store {
             }
         }
     }
+
+    async fn run(&self) -> Result<Option<RunOut>, StoreError> {
+        match self {
+            Store::Memory(memory) => {
+                let memory = memory.lock().unwrap_or_else(|err| err.into_inner());
+                Ok(memory.run())
+            }
+            Store::Postgres(client) => {
+                let client = client.lock().await;
+                pg_run(&client).await
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -392,6 +429,7 @@ fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/fights", post(post_fights))
         .route("/fights/latest", get(get_latest))
+        .route("/runs/latest", get(get_run))
         .route("/players", get(get_players))
         .fallback(api_not_found)
         .with_state(state);
@@ -453,6 +491,14 @@ async fn get_latest(State(state): State<AppState>) -> Response {
 async fn get_players(State(state): State<AppState>) -> Response {
     match state.store.players().await {
         Ok(players) => json_response(StatusCode::OK, PlayersOut { players }),
+        Err(err) => store_failed(&err),
+    }
+}
+
+async fn get_run(State(state): State<AppState>) -> Response {
+    match state.store.run().await {
+        Ok(Some(run)) => json_response(StatusCode::OK, run),
+        Ok(None) => json_response(StatusCode::NOT_FOUND, json!({"error": "not found"})),
         Err(err) => store_failed(&err),
     }
 }
@@ -552,19 +598,33 @@ fn same_batch(sha: &str, base: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('#'))
 }
 
-fn choose_latest(rows: &[FightHead]) -> Option<&FightHead> {
-    let newest_id = rows.iter().max_by_key(|row| row.id)?.id;
-    let newest = rows.iter().find(|row| row.id == newest_id)?;
+/// Fights that arrived in the same upload as the newest row, oldest first.
+/// A row without a batch digest stands alone.
+fn batch_of(rows: &[FightHead]) -> Vec<&FightHead> {
+    let Some(newest) = rows.iter().max_by_key(|row| row.id) else {
+        return Vec::new();
+    };
     if let Some(base) = hash_base(&newest.sha) {
         let mut batch: Vec<&FightHead> = rows
             .iter()
             .filter(|row| same_batch(&row.sha, base))
             .collect();
         batch.sort_by_key(|row| row.id);
-        if let Some(named) = batch.iter().rev().find(|row| zone_present(&row.zone)) {
-            return Some(*named);
-        }
-        return batch.last().copied().or(Some(newest));
+        return batch;
+    }
+    vec![newest]
+}
+
+fn choose_latest(rows: &[FightHead]) -> Option<&FightHead> {
+    let batch = batch_of(rows);
+    let newest = *batch.last()?;
+    if hash_base(&newest.sha).is_some() {
+        return batch
+            .iter()
+            .rev()
+            .find(|row| zone_present(&row.zone))
+            .copied()
+            .or(Some(newest));
     }
     if zone_present(&newest.zone) {
         return Some(newest);
@@ -575,6 +635,17 @@ fn choose_latest(rows: &[FightHead]) -> Option<&FightHead> {
             .max_by_key(|row| row.id)
             .unwrap_or(newest),
     )
+}
+
+fn run_from(fights: Vec<FightOut>) -> RunOut {
+    let next_raid = fights
+        .iter()
+        .rev()
+        .find(|fight| zone_present(&fight.zone))
+        .or_else(|| fights.last())
+        .map(|fight| fight.next_raid.clone())
+        .unwrap_or_default();
+    RunOut { next_raid, fights }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -839,6 +910,43 @@ async fn pg_latest(client: &Client) -> Result<Option<FightOut>, StoreError> {
     }))
 }
 
+async fn pg_run(client: &Client) -> Result<Option<RunOut>, StoreError> {
+    let rows = client
+        .query(
+            "SELECT id, COALESCE(zone, ''), COALESCE(next_raid, ''), COALESCE(seconds, 0), COALESCE(body_sha256, '') FROM rg_fight",
+            &[] as &[&(dyn ToSql + Sync)],
+        )
+        .await
+        .map_err(StoreError::Postgres)?;
+    let heads: Vec<FightHead> = rows
+        .iter()
+        .map(|row| FightHead {
+            id: row.get(0),
+            zone: row.get(1),
+            next_raid: row.get(2),
+            seconds: row.get(3),
+            sha: row.get(4),
+        })
+        .collect();
+    let batch = batch_of(&heads);
+    if batch.is_empty() {
+        return Ok(None);
+    }
+    let mut fights = Vec::with_capacity(batch.len());
+    for head in batch {
+        fights.push(FightOut {
+            id: head.id,
+            zone: head.zone.clone(),
+            next_raid: head.next_raid.clone(),
+            seconds: head.seconds,
+            duplicate: false,
+            players: load_fight_rows(client, head.id).await?,
+            body_sha256: head.sha.clone(),
+        });
+    }
+    Ok(Some(run_from(fights)))
+}
+
 async fn load_fight_rows(client: &Client, fight_id: i64) -> Result<Vec<PlayerOut>, StoreError> {
     let sql = format!("SELECT {PLAYER_COLUMNS} FROM rg_row WHERE fight_id = $1 ORDER BY id");
     let rows = client
@@ -1043,17 +1151,27 @@ mod tests {
             "No fight has been sent yet. Zone in with the group and the log will arrive after combat stops."
         ));
         assert!(html.contains("RaidGate"));
-        assert!(html.contains("WoW Forever · 1.1"));
+        assert!(html.contains("WoW Forever · 1.2"));
+        assert!(html.contains("This run"));
 
-        let script = send(app, get("/app.js")).await;
+        let script = send(app.clone(), get("/app.js")).await;
         assert_eq!(script.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(script.into_body(), BODY_LIMIT)
             .await
             .unwrap();
         let script = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(script.contains("/api/v1/fights/latest"));
+        assert!(script.contains("/api/v1/runs/latest"));
         assert!(script.contains("/api/v1/players"));
         assert!(script.contains("not a raid"));
+
+        let charts = send(app, get("/charts.js")).await;
+        assert_eq!(charts.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(charts.into_body(), BODY_LIMIT)
+            .await
+            .unwrap();
+        let charts = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(charts.contains("RaidGateCharts"));
     }
 
     fn digest(byte: u8) -> String {
@@ -1098,6 +1216,36 @@ mod tests {
 
         let unsafe_hash = vec![head(1, "Barrow Deeps", "not-a-digest"), head(2, "", "")];
         assert_eq!(choose_latest(&unsafe_hash).unwrap().id, 1);
+
+        let batch = batch_of(&trailing);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].id, 2);
+        assert_eq!(batch[1].id, 3);
+    }
+
+    #[tokio::test]
+    async fn run_returns_the_batch_in_order() {
+        let app = test_app();
+        let missing = send(app.clone(), get("/api/v1/runs/latest")).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        let body = r#"{"next_raid":"deeps","fights":[{"zone":"Cinder","seconds":41,"players":[{"name":"Aludra","realm":"Vashai","damage":9000,"healing":0,"overheal":0,"damage_taken":4000,"deaths":0,"spells":[]}]},{"zone":"","seconds":30,"players":[{"name":"Aludra","realm":"Vashai","damage":100,"healing":0,"overheal":0,"damage_taken":0,"deaths":0,"spells":[]}]},{"zone":"Nanaya","seconds":51,"players":[{"name":"Storm","realm":"Shadowbane","damage":80,"healing":8000,"overheal":100,"damage_taken":200,"deaths":0,"spells":[]}]}],"gear":[]}"#;
+        assert_eq!(
+            send(app.clone(), post_summary(Some("secret"), body))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let run = body_json(send(app.clone(), get("/api/v1/runs/latest")).await).await;
+        assert_eq!(run["nextRaid"], "deeps");
+        let fights = run["fights"].as_array().unwrap();
+        assert_eq!(fights.len(), 3);
+        assert_eq!(fights[0]["zone"], "Cinder");
+        assert_eq!(fights[1]["zone"], "");
+        assert_eq!(fights[2]["zone"], "Nanaya");
+        assert!(fights[2].get("bodySha256").is_none());
+        let latest = body_json(send(app, get("/api/v1/fights/latest")).await).await;
+        assert_eq!(latest["zone"], "Nanaya");
     }
 
     #[tokio::test]
