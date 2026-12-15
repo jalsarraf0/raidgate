@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RaidGate</title>
-  <link rel="stylesheet" href="styles.css?v=12">
+  <link rel="stylesheet" href="styles.css?v=15">
 </head>
 <body>
   <div class="page">
@@ -37,6 +37,11 @@
       <button type="button" data-filter="dps" aria-pressed="false">Damage</button>
       <button type="button" data-filter="healer" aria-pressed="false">Healers</button>
       <button type="button" data-filter="tank" aria-pressed="false">Tanks</button>
+    </nav>
+    <nav class="filters" aria-label="Meter">
+      <button type="button" data-metric="damage" aria-pressed="true">Damage done</button>
+      <button type="button" data-metric="healing" aria-pressed="false">Healing</button>
+      <button type="button" data-metric="taken" aria-pressed="false">Damage taken</button>
     </nav>
 
     <section id="run-section" hidden>
@@ -72,15 +77,8 @@
             <thead>
               <tr>
                 <th>Name</th>
-                <th>Role</th>
-                <th class="num">Gear</th>
-                <th class="tier">Gear tier</th>
-                <th class="num">Damage</th>
-                <th class="tier">DPS tier</th>
-                <th class="num">Healing</th>
-                <th class="tier">Heal tier</th>
-                <th class="num">Tank</th>
-                <th class="tier">Tank tier</th>
+                <th class="meter-amount">Damage</th>
+                <th class="num meter-rate">DPS</th>
                 <th class="num">Deaths</th>
                 <th class="invite">Invite</th>
               </tr>
@@ -115,15 +113,8 @@
             <thead>
               <tr>
                 <th>Name</th>
-                <th>Role</th>
-                <th class="num">Gear</th>
-                <th class="tier">Gear tier</th>
-                <th class="num">Damage</th>
-                <th class="tier">DPS tier</th>
-                <th class="num">Healing</th>
-                <th class="tier">Heal tier</th>
-                <th class="num">Tank</th>
-                <th class="tier">Tank tier</th>
+                <th class="meter-amount">Damage</th>
+                <th class="num meter-rate">DPS</th>
                 <th class="num">Deaths</th>
                 <th class="invite">Invite</th>
               </tr>
@@ -136,7 +127,7 @@
       </div>
     </section>
   </div>
-  <script src="charts.js?v=14"></script>
-  <script src="app.js?v=14"></script>
+  <script src="charts.js?v=15"></script>
+  <script src="app.js?v=15"></script>
 </body>
 </html>

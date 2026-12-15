@@ -53,9 +53,11 @@ CREATE TABLE IF NOT EXISTS rg_row (
     tank_tier text,
     invite text,
     reasons jsonb,
-    analysis jsonb
+    analysis jsonb,
+    spells jsonb
 );
 ALTER TABLE rg_row ADD COLUMN IF NOT EXISTS analysis jsonb;
+ALTER TABLE rg_row ADD COLUMN IF NOT EXISTS spells jsonb;
 ";
 
 const INSERT_ROW: &str = "
@@ -63,19 +65,19 @@ INSERT INTO rg_row (
     fight_id, name, realm, class_name, role, gear_score, gear_tier,
     damage, healing, overheal, damage_taken, deaths,
     dps, hps, dtps, dps_score, heal_score, tank_score,
-    dps_tier, heal_tier, tank_tier, invite, reasons, analysis
+    dps_tier, heal_tier, tank_tier, invite, reasons, analysis, spells
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7,
     $8, $9, $10, $11, $12,
     $13, $14, $15, $16, $17, $18,
-    $19, $20, $21, $22, $23, $24
+    $19, $20, $21, $22, $23, $24, $25
 )";
 
 const PLAYER_COLUMNS: &str = "
 name, realm, class_name, role, gear_score, gear_tier,
 damage, healing, overheal, damage_taken, deaths,
 dps, hps, dtps, dps_score, heal_score, tank_score,
-dps_tier, heal_tier, tank_tier, invite, reasons, analysis";
+dps_tier, heal_tier, tank_tier, invite, reasons, analysis, spells";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +105,14 @@ struct PlayerOut {
     invite: String,
     rubric_reasons: Vec<String>,
     analysis: Vec<String>,
+    spells: Vec<SpellOut>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct SpellOut {
+    name: String,
+    amount: i64,
+    kind: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -773,6 +783,7 @@ fn player_from_rated(row: raidgate_score::Rated) -> PlayerOut {
         invite: row.invite,
         rubric_reasons: row.reasons,
         analysis: row.analysis,
+        spells: spell_outs(&row.spells),
     }
 }
 
@@ -801,6 +812,7 @@ fn player_from_combatant(player: &Combatant, gear: &[Gear], seconds: f64) -> Pla
         invite: String::new(),
         rubric_reasons: Vec::new(),
         analysis: Vec::new(),
+        spells: spell_outs(&player.spells),
     }
 }
 
@@ -891,7 +903,8 @@ async fn insert_row(
             .collect(),
     );
     let analysis = Value::Array(player.analysis.iter().cloned().map(Value::String).collect());
-    let params: [&(dyn ToSql + Sync); 24] = [
+    let spells = spells_value(&player.spells);
+    let params: [&(dyn ToSql + Sync); 25] = [
         &fight_id,
         &player.name,
         &player.realm,
@@ -916,6 +929,7 @@ async fn insert_row(
         &player.invite,
         &reasons,
         &analysis,
+        &spells,
     ];
     tx.execute(INSERT_ROW, &params)
         .await
@@ -1064,7 +1078,69 @@ fn player_from_row(row: &tokio_postgres::Row) -> PlayerOut {
             .flatten()
             .map(reason_strings)
             .unwrap_or_default(),
+        spells: row
+            .try_get::<_, Option<Value>>("spells")
+            .ok()
+            .flatten()
+            .map(spells_from_value)
+            .unwrap_or_default(),
     }
+}
+
+fn spell_outs(spells: &[raidgate_model::Spell]) -> Vec<SpellOut> {
+    let mut rows: Vec<SpellOut> = spells
+        .iter()
+        .filter(|spell| spell.amount > 0 && !spell.name.is_empty())
+        .map(|spell| SpellOut {
+            name: spell.name.clone(),
+            amount: as_i64(spell.amount),
+            kind: match spell.kind {
+                raidgate_model::SpellKind::Damage => "damage".to_string(),
+                raidgate_model::SpellKind::Heal => "heal".to_string(),
+            },
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        right
+            .amount
+            .cmp(&left.amount)
+            .then(left.name.cmp(&right.name))
+    });
+    rows.truncate(16);
+    rows
+}
+
+fn spells_value(spells: &[SpellOut]) -> Value {
+    Value::Array(
+        spells
+            .iter()
+            .map(|spell| {
+                json!({
+                    "name": spell.name,
+                    "amount": spell.amount,
+                    "kind": spell.kind,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn spells_from_value(value: Value) -> Vec<SpellOut> {
+    let Value::Array(items) = value else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.to_string();
+            let amount = item.get("amount")?.as_i64()?;
+            let kind = item.get("kind")?.as_str()?.to_string();
+            if name.is_empty() || amount <= 0 {
+                return None;
+            }
+            Some(SpellOut { name, amount, kind })
+        })
+        .collect()
 }
 
 fn text_col(row: &tokio_postgres::Row, column: &str) -> String {
@@ -1178,6 +1254,7 @@ mod tests {
         assert_eq!(posted["players"][0]["name"], "Alden");
         assert_eq!(posted["players"][0]["class"], "Mage");
         assert!(posted["players"][0]["analysis"].is_array());
+        assert!(posted["players"][0]["spells"].is_array());
         let id = posted["id"].clone();
 
         let latest = send(app.clone(), get("/api/v1/fights/latest")).await;
@@ -1415,6 +1492,18 @@ mod tests {
             .filter_map(|player| player["name"].as_str())
             .collect();
         assert_eq!(names, vec!["Alden"]);
+    }
+
+    #[tokio::test]
+    async fn spell_breakdown_is_returned() {
+        let app = test_app();
+        let body = r#"{"next_raid":"deeps","fights":[{"zone":"Cinder","seconds":10,"players":[{"name":"Aludra","realm":"Vashai","damage":100,"healing":40,"overheal":10,"damage_taken":5,"deaths":0,"spells":[{"name":"Shield Slam","amount":70,"kind":"damage"},{"name":"Heroic Strike","amount":30,"kind":"damage"},{"name":"Flash of Light","amount":40,"kind":"heal"}]}]}],"gear":[]}"#;
+        let posted = body_json(send(app, post_summary(Some("secret"), body)).await).await;
+        let spells = posted["players"][0]["spells"].as_array().unwrap();
+        assert_eq!(spells[0]["name"], "Shield Slam");
+        assert_eq!(spells[0]["amount"], 70);
+        assert_eq!(spells[0]["kind"], "damage");
+        assert_eq!(spells.len(), 3);
     }
 
     #[tokio::test]

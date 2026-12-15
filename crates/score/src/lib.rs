@@ -1,4 +1,4 @@
-use raidgate_model::{Combatant, Fight, Gear, GearItem, SpellKind};
+use raidgate_model::{Combatant, Fight, Gear, GearItem, Spell, SpellKind};
 
 /// GearScoreLite scale (Mirrikat45).
 const SCALE: f64 = 1.8618;
@@ -31,6 +31,7 @@ pub struct Rated {
     pub reasons: Vec<String>,
     /// The full read of this person for the raid: gear, spells, and the invite.
     pub analysis: Vec<String>,
+    pub spells: Vec<Spell>,
 }
 
 struct RaidSpec {
@@ -243,6 +244,7 @@ pub fn rate(fight: &Fight, gear: &[Gear], next_raid: &str) -> Vec<Rated> {
                 invite: invite.to_string(),
                 reasons,
                 analysis,
+                spells: player.spells.clone(),
             }
         })
         .collect()

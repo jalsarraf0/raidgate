@@ -16,6 +16,7 @@
   var editing = false;
   var refused = false;
   var filter = "all";
+  var metric = "damage";
   var report = null;
   var people = [];
   var run = null;
@@ -247,6 +248,13 @@
     });
     aside.appendChild(scores);
 
+    var spells = spellBreakdown(player);
+    if (spells.length) addList(aside, "Spells", spells);
+    if (metric === "healing" && (Number(player.overheal) || 0) > 0) {
+      var gross = (Number(player.healing) || 0) + (Number(player.overheal) || 0);
+      var pct = gross ? Math.round(100 * player.overheal / gross) : 0;
+      aside.appendChild(el("p", "muted", fmtInt(player.overheal) + " overheal (" + pct + "% of healing cast)."));
+    }
     addList(aside, "Analysis", Array.isArray(player.analysis) ? player.analysis : []);
     addList(aside, "Invite rule", Array.isArray(player.rubricReasons) ? player.rubricReasons : []);
 
@@ -268,45 +276,120 @@
     addList(aside, "Better", Array.isArray(player.coach.better) ? player.coach.better : []);
   }
 
+  var CLASS_COLOR = {
+    WARRIOR: "#C69B6D",
+    PALADIN: "#F48CBA",
+    HUNTER: "#AAD372",
+    ROGUE: "#FFF468",
+    PRIEST: "#FFFFFF",
+    SHAMAN: "#0070DD",
+    MAGE: "#3FC7EB",
+    WARLOCK: "#8788EE",
+    DRUID: "#FF7C0A"
+  };
+
+  function classColor(name) {
+    return CLASS_COLOR[String(name || "").toUpperCase()] || "#f3ead7";
+  }
+
+  function metricAmount(player) {
+    if (metric === "healing") return Number(player.healing) || 0;
+    if (metric === "taken") return Number(player.damageTaken) || 0;
+    return Number(player.damage) || 0;
+  }
+
+  function metricRate(player) {
+    if (metric === "healing") return Number(player.hps) || 0;
+    if (metric === "taken") return Number(player.dtps) || 0;
+    return Number(player.dps) || 0;
+  }
+
   function addCell(tr, className, text) {
     tr.appendChild(el("td", className, text));
   }
 
+  function spellBreakdown(player) {
+    var spells = Array.isArray(player.spells) ? player.spells : [];
+    var groups = [
+      ["damage", "Damage"],
+      ["heal", "Healing"]
+    ];
+    var lines = [];
+    groups.forEach(function (group) {
+      var rows = spells.filter(function (spell) { return spell.kind === group[0]; });
+      if (!rows.length) return;
+      var total = rows.reduce(function (sum, spell) { return sum + (Number(spell.amount) || 0); }, 0) || 1;
+      var head = rows.length && spells.some(function (spell) { return spell.kind !== group[0]; });
+      if (head) lines.push(group[1]);
+      var shown = rows.slice(0, 5);
+      var rest = rows.slice(5).reduce(function (sum, spell) { return sum + (Number(spell.amount) || 0); }, 0);
+      shown.forEach(function (spell) {
+        var pct = Math.round(1000 * (Number(spell.amount) || 0) / total) / 10;
+        lines.push(spell.name + "  " + pct + "%  " + fmtInt(spell.amount));
+      });
+      if (rest > 0) lines.push("Other  " + (Math.round(1000 * rest / total) / 10) + "%  " + fmtInt(rest));
+    });
+    return lines;
+  }
+
   function drawRows(tbody, list, withRaid, selectedKey) {
-    var rows = visible(list);
+    var everyone = list || [];
+    var max = 1;
+    var sum = 0;
+    everyone.forEach(function (player) {
+      var amount = metricAmount(player);
+      if (amount > max) max = amount;
+      sum += amount;
+    });
+    if (!sum) sum = 1;
+    var rows = visible(everyone);
+    rows.sort(function (left, right) {
+      return metricAmount(right.player) - metricAmount(left.player);
+    });
     tbody.replaceChildren();
     if (!rows.length) {
       var empty = document.createElement("tr");
       var note = el("td", "muted", "Nobody in this view.");
-      note.colSpan = 12;
+      note.colSpan = 5;
       empty.appendChild(note);
       tbody.appendChild(empty);
       return;
     }
     rows.forEach(function (row) {
       var player = row.player;
+      var amount = metricAmount(player);
       var tr = document.createElement("tr");
       tr.dataset.key = row.key;
       tr.tabIndex = 0;
       if (row.key === selectedKey) tr.setAttribute("aria-selected", "true");
       var name = el("td", "name");
-      name.appendChild(el("span", "who", player.name || "\u2014"));
-      var under = subline(player, withRaid);
-      if (under) name.appendChild(el("span", "sub", under));
+      var who = el("span", "who", player.name || "\u2014");
+      who.style.color = classColor(player.class);
+      name.appendChild(who);
+      var underBits = [];
+      if (player.class) underBits.push(titleCase(player.class));
+      if (player.role) underBits.push(roleLabel(player.role));
+      var gear = gearTierCell(player);
+      if (gear.text) underBits.push(gear.text === "partial" ? "partial" : "gear " + gear.text);
+      if (withRaid && player.realm) underBits.push(asLabel(player.realm));
+      if (underBits.length) name.appendChild(el("span", "sub", underBits.join(" \u00b7 ")));
       tr.appendChild(name);
-      addCell(tr, "role", roleLabel(player.role));
-      addCell(tr, "num", fmt(player.gearScore));
-      var gearTier = gearTierCell(player);
-      addCell(tr, "tier " + gearTier.cls, gearTier.text);
-      addCell(tr, "num", fmt(player.dps));
-      var dpsTier = tierInfo(player.dpsTier);
-      addCell(tr, "tier " + dpsTier.cls, dpsTier.text);
-      addCell(tr, "num", fmt(player.hps));
-      var healTier = tierInfo(player.healTier);
-      addCell(tr, "tier " + healTier.cls, healTier.text);
-      addCell(tr, "num", fmt(player.dtps));
-      var tankTier = tierInfo(player.tankTier);
-      addCell(tr, "tier " + tankTier.cls, tankTier.text);
+      var meter = el("td", "meter");
+      var track = el("div", "meter-track");
+      var fill = el("div", "meter-fill");
+      fill.style.width = Math.max(0, Math.min(100, (amount / max) * 100)) + "%";
+      fill.style.background = classColor(player.class);
+      var label = el("span", "meter-label", fmtInt(amount) + " \u00b7 " + Math.round(100 * amount / sum) + "%");
+      track.appendChild(fill);
+      track.appendChild(label);
+      meter.appendChild(track);
+      if (metric === "healing" && (Number(player.overheal) || 0) > 0) {
+        var gross = amount + (Number(player.overheal) || 0);
+        var over = gross ? Math.round(100 * player.overheal / gross) : 0;
+        meter.appendChild(el("span", "sub", over + "% overheal"));
+      }
+      tr.appendChild(meter);
+      addCell(tr, "num", fmt(metricRate(player)));
       addCell(tr, "num", fmtInt(player.deaths));
       var inviteCell = el("td", "invite-cell");
       inviteCell.appendChild(invitePill(player.invite));
@@ -348,7 +431,7 @@
     var holder = document.createElement("tr");
     holder.className = "detail-row";
     var cell = document.createElement("td");
-    cell.colSpan = 12;
+    cell.colSpan = 5;
     cell.appendChild(aside);
     holder.appendChild(cell);
     row.after(holder);
@@ -490,6 +573,7 @@
             overheal: 0,
             damageTaken: 0,
             deaths: 0,
+            spells: {},
             roles: {},
             invites: { yes: 0, backup: 0, no: 0, skip: 0, n: 0 }
           };
@@ -500,6 +584,11 @@
         row.overheal += Number(player.overheal) || 0;
         row.damageTaken += Number(player.damageTaken) || 0;
         row.deaths += Number(player.deaths) || 0;
+        (player.spells || []).forEach(function (spell) {
+          if (!spell || !spell.name) return;
+          var key = (spell.kind || "") + "\0" + spell.name;
+          row.spells[key] = (row.spells[key] || 0) + (Number(spell.amount) || 0);
+        });
         var role = String(player.role || "").toLowerCase();
         if (role) row.roles[role] = (row.roles[role] || 0) + 1;
         var invite = String(player.invite || "").toLowerCase();
@@ -548,6 +637,10 @@
         row.analysis.push("Gear score " + fmtInt(row.gearScore) + " is " + row.gearTier + ".");
       }
       row.rubricReasons = [inv.yes + " of " + bosses.length + " bosses are yes."];
+      row.spells = Object.keys(row.spells).map(function (key) {
+        var parts = key.split("\0");
+        return { kind: parts[0], name: parts.slice(1).join("\0"), amount: row.spells[key] };
+      }).sort(function (a, b) { return b.amount - a.amount; });
       row.dpsScore = null;
       row.healScore = null;
       row.tankScore = null;
@@ -786,6 +879,24 @@
   var scopeAll = document.getElementById("scope-all");
   if (scopeBosses) scopeBosses.addEventListener("click", function () { setScope(true); });
   if (scopeAll) scopeAll.addEventListener("click", function () { setScope(false); });
+
+  function applyMetricLabels() {
+    var amount = metric === "healing" ? "Healing" : metric === "taken" ? "Taken" : "Damage";
+    var rate = metric === "healing" ? "HPS" : metric === "taken" ? "DTPS" : "DPS";
+    document.querySelectorAll(".meter-amount").forEach(function (node) { node.textContent = amount; });
+    document.querySelectorAll(".meter-rate").forEach(function (node) { node.textContent = rate; });
+  }
+
+  document.querySelectorAll(".filters button[data-metric]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      metric = button.getAttribute("data-metric") || "damage";
+      document.querySelectorAll(".filters button[data-metric]").forEach(function (other) {
+        other.setAttribute("aria-pressed", other === button ? "true" : "false");
+      });
+      applyMetricLabels();
+      render();
+    });
+  });
 
   document.querySelectorAll(".filters button[data-filter]").forEach(function (button) {
     button.addEventListener("click", function () {

@@ -438,9 +438,36 @@ tr.detail-row td {
   td { font-size: 13px; }
 }
 
+.meter { min-width: 180px; }
+
+.meter-track {
+  position: relative;
+  height: 22px;
+  background: #14120e;
+  border: 1px solid #3a3124;
+  overflow: hidden;
+}
+
+.meter-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  opacity: 0.55;
+}
+
+.meter-label {
+  position: relative;
+  z-index: 1;
+  display: block;
+  padding: 1px 8px;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+
 @media (max-width: 760px) {
   .page { padding: 12px 10px 40px; }
-  .table-wrap table { min-width: 960px; }
+  .table-wrap table { min-width: 640px; }
   .board > .detail { margin-top: 10px; }
   .scores { grid-template-columns: 1fr; }
 }
