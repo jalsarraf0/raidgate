@@ -1,0 +1,8 @@
+[package]
+name = "raidgate-score"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+raidgate-model = { path = "../model" }

@@ -1,11 +1,7 @@
 ## Interface: 16001
 ## Title: RaidGate
-## Version: 0.1.0
-## Author: RaidGate
-## Notes: WoW Forever raid scores for gear, damage, healing, and tanks
+## Version: 1.0.0
+## Notes: Records a WoW Forever raid.
 ## SavedVariables: RAIDGATE_DB
 
 RaidGate.lua
-Gear.lua
-Meter.lua
-UI.lua

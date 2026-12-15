@@ -21,10 +21,13 @@ services:
   api:
     build:
       context: /home/jalsarraf/git/raidgate
-      dockerfile: server/Dockerfile
+      dockerfile: deploy/Dockerfile
     environment:
       DATABASE_URL: postgresql://raidgate:${POSTGRES_PASSWORD}@postgres:5432/raidgate
       RAIDGATE_TOKEN: ${RAIDGATE_TOKEN}
+      RAIDGATE_BIND: 0.0.0.0
+      RAIDGATE_PORT: "8791"
+      RAIDGATE_WEB: /app/web
     ports:
       - "127.0.0.1:8791:8791"
     depends_on:

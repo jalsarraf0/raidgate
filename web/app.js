@@ -131,6 +131,13 @@
     return { text: raw || "\u2014", cls: cls };
   }
 
+  function gearTierCell(player) {
+    var letter = asLabel(player.gearTier);
+    if (letter) return tierInfo(letter);
+    var score = fmt(player.gearScore);
+    return { text: score === "\u2014" ? "partial" : score + " partial", cls: "" };
+  }
+
   function inviteInfo(value) {
     var raw = asLabel(value).toLowerCase();
     if (raw === "yes" || raw === "backup" || raw === "no") return { text: raw, cls: "pill-" + raw };
@@ -234,8 +241,12 @@
     });
     aside.appendChild(scores);
 
-    addList(aside, "Rubric", Array.isArray(player.rubricReasons) ? player.rubricReasons : []);
+    addList(aside, "Analysis", Array.isArray(player.analysis) ? player.analysis : []);
+    addList(aside, "Invite rule", Array.isArray(player.rubricReasons) ? player.rubricReasons : []);
 
+    if (Array.isArray(player.analysis) && player.analysis.length) {
+      return;
+    }
     aside.appendChild(el("h3", "", "Coach"));
     var coachState = asLabel(player.coachStatus).toLowerCase();
     if (coachState === "error") {
@@ -279,7 +290,7 @@
       tr.appendChild(name);
       addCell(tr, "role", roleLabel(player.role));
       addCell(tr, "num", fmt(player.gearScore));
-      var gearTier = tierInfo(player.gearTier);
+      var gearTier = gearTierCell(player);
       addCell(tr, "tier " + gearTier.cls, gearTier.text);
       addCell(tr, "num", fmt(player.dps));
       var dpsTier = tierInfo(player.dpsTier);
@@ -381,8 +392,8 @@
   }
 
   function sectionVisibility(outcome, list) {
-    if (!token) return "off";
-    if (!outcome || outcome.kind === "refused" || outcome.kind === "http" || outcome.kind === "badjson" || outcome.kind === "network") {
+    if (!outcome) return "empty";
+    if (outcome.kind === "refused" || outcome.kind === "http" || outcome.kind === "badjson" || outcome.kind === "network") {
       return "off";
     }
     if (outcome.kind === "missing" || !list.length) return "empty";
@@ -484,7 +495,7 @@
     syncTokenUI();
     setStatus(["Loading."], false);
     var pair = await Promise.all([
-      fetchOne("/api/v1/reports/latest"),
+      fetchOne("/api/v1/fights/latest"),
       fetchOne("/api/v1/players")
     ]);
     if (gen !== loadGen) return;

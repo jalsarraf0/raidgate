@@ -1,178 +1,146 @@
-RaidGate = RaidGate or {}
+-- Records gear and the next raid. The Rust server scores the log.
 
-local ADDON = "RaidGate"
-local PREFIX = "|cffc69b6dRaidGate|r"
 local JSON_INTERVAL = 30
-local VALID_RAID = {
-  deeps = true, hyjal = true, onyxia = true,
-  mc = true, bwl = true, aq = true, naxx = true,
-}
-local POINTS = {
-  CENTER = true, TOP = true, BOTTOM = true, LEFT = true, RIGHT = true,
-  TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true, BOTTOMRIGHT = true,
-}
+local INSPECT_INTERVAL = 1
+local INSPECT_TIMEOUT = 2
+-- Shirt is slot 4. Tabard is slot 19. Neither is gear.
+local SLOTS = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 }
 
-RaidGate.players = {}
-RaidGate.nextRaid = "deeps"
-RaidGate.framePos = { point = "CENTER", relPoint = "CENTER", x = 0, y = 0 }
+local roster = {}
+local nextRaid = "deeps"
+local booted = false
+local lastWrite = 0
+local lastPlayerRead = 0
+local inspectAt = 0
+local inspectCursor = 1
+local pendingUnit, pendingGUID, pendingAt = nil, nil, 0
+local entryName, announced = nil, false
+local driver, window, statusText
 
-local ARRAY_META = { __isarray = true }
-
-function RaidGate.Array(list)
-  return setmetatable(list or {}, ARRAY_META)
+local function say(text)
+  if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+    DEFAULT_CHAT_FRAME:AddMessage(text)
+    return
+  end
+  if type(print) == "function" then
+    print(text)
+  end
 end
 
-local function isArray(value)
-  if type(value) ~= "table" then
-    return false
-  end
-  local meta = getmetatable(value)
-  if type(meta) == "table" and meta.__isarray then
-    return true
-  end
-  local count = 0
-  local maxIndex = 0
-  for key in pairs(value) do
-    if type(key) ~= "number" or key < 1 or key ~= math.floor(key) then
-      return false
-    end
-    count = count + 1
-    if key > maxIndex then
-      maxIndex = key
+local function now()
+  if type(GetTime) == "function" then
+    local value = GetTime()
+    if type(value) == "number" then
+      return value
     end
   end
-  return count > 0 and maxIndex == count
+  return 0
 end
 
-local function utf8Char(codepoint)
-  if codepoint < 0 or codepoint > 0x10FFFF then
-    return "?"
-  end
-  if codepoint < 0x80 then
-    return string.char(codepoint)
-  end
-  if codepoint < 0x800 then
-    return string.char(
-      0xC0 + math.floor(codepoint / 0x40),
-      0x80 + (codepoint % 0x40)
-    )
-  end
-  if codepoint < 0x10000 then
-    return string.char(
-      0xE0 + math.floor(codepoint / 0x1000),
-      0x80 + (math.floor(codepoint / 0x40) % 0x40),
-      0x80 + (codepoint % 0x40)
-    )
-  end
-  return string.char(
-    0xF0 + math.floor(codepoint / 0x40000),
-    0x80 + (math.floor(codepoint / 0x1000) % 0x40),
-    0x80 + (math.floor(codepoint / 0x40) % 0x40),
-    0x80 + (codepoint % 0x40)
-  )
-end
-
-local function escapeString(text)
-  local out = {}
-  for index = 1, #text do
-    local char = string.sub(text, index, index)
-    local byte = string.byte(char)
-    if char == "\\" then
-      out[#out + 1] = "\\\\"
-    elseif char == "\"" then
-      out[#out + 1] = "\\\""
-    elseif char == "\n" then
-      out[#out + 1] = "\\n"
-    elseif char == "\r" then
-      out[#out + 1] = "\\r"
-    elseif char == "\t" then
-      out[#out + 1] = "\\t"
-    elseif byte < 32 then
-      out[#out + 1] = string.format("\\u%04x", byte)
-    else
-      out[#out + 1] = char
+local function stamp()
+  if type(time) == "function" then
+    local ok, value = pcall(time)
+    if ok and type(value) == "number" then
+      return math.floor(value)
     end
   end
-  return table.concat(out)
+  if type(GetServerTime) == "function" then
+    local ok, value = pcall(GetServerTime)
+    if ok and type(value) == "number" then
+      return math.floor(value)
+    end
+  end
+  return 0
 end
 
-local function encodeNumber(value)
-  if value ~= value or value == math.huge or value == -math.huge then
-    return "0"
-  end
-  if value % 1 == 0 and math.abs(value) < 1e15 then
-    return string.format("%.0f", value)
-  end
-  local text = string.format("%.6f", value)
-  text = string.gsub(text, "0+$", "")
-  text = string.gsub(text, "%.$", "")
-  return text
+local function quote(text)
+  text = tostring(text or "")
+  text = string.gsub(text, "\\", "\\\\")
+  text = string.gsub(text, "\"", "\\\"")
+  text = string.gsub(text, "\n", "\\n")
+  text = string.gsub(text, "\r", "\\r")
+  text = string.gsub(text, "\t", "\\t")
+  text = string.gsub(text, "[%z\1-\31]", function(char)
+    return string.format("\\u%04x", string.byte(char))
+  end)
+  return "\"" .. text .. "\""
 end
 
-local encodeValue
+local function playerKey(name, realm)
+  if type(realm) == "string" and realm ~= "" then
+    return name .. "-" .. realm
+  end
+  return name
+end
 
-local function encodeArray(value)
+local function canonicalRaid(value)
+  if value == "deeps" or value == "hyjal" or value == "onyxia" then
+    return value
+  end
+  return "deeps"
+end
+
+local function encodePlayer(player)
+  local slots = {}
+  local items = player.items or {}
+  for slot, row in pairs(items) do
+    if type(slot) == "number" and type(row) == "table" and type(row.ilvl) == "number" and type(row.quality) == "number" and type(row.equipLoc) == "string" and row.equipLoc ~= "" then
+      slots[#slots + 1] = slot
+    end
+  end
+  table.sort(slots)
   local parts = {}
-  for index = 1, #value do
-    parts[index] = encodeValue(value[index])
+  for index = 1, #slots do
+    local slot = slots[index]
+    local row = items[slot]
+    parts[index] = string.format(
+      "{\"slot\":%d,\"ilvl\":%d,\"quality\":%d,\"equipLoc\":%s}",
+      math.floor(row.slot or slot),
+      math.floor(row.ilvl + 0.5),
+      math.floor(row.quality),
+      quote(row.equipLoc)
+    )
   end
-  return "[" .. table.concat(parts, ",") .. "]"
+  return string.format(
+    "{\"name\":%s,\"realm\":%s,\"class\":%s,\"slots\":%d,\"items\":[%s]}",
+    quote(player.name or ""),
+    quote(player.realm or ""),
+    quote(player.class or ""),
+    #parts,
+    table.concat(parts, ",")
+  ), #parts
 end
 
-local function encodeObject(value)
-  local keys = {}
-  for key in pairs(value) do
-    if type(key) == "string" then
-      keys[#keys + 1] = key
+local function encodeState()
+  local blocks = {}
+  for _, player in pairs(roster) do
+    if type(player) == "table" and type(player.name) == "string" and player.name ~= "" then
+      local body, count = encodePlayer(player)
+      if count > 0 then
+        blocks[playerKey(player.name, player.realm)] = body
+      end
     end
+  end
+  local keys = {}
+  for key in pairs(blocks) do
+    keys[#keys + 1] = key
   end
   table.sort(keys)
-  local parts = {}
+  local body = {}
   for index = 1, #keys do
-    local key = keys[index]
-    parts[index] = "\"" .. escapeString(key) .. "\":" .. encodeValue(value[key])
+    body[index] = quote(keys[index]) .. ":" .. blocks[keys[index]]
   end
-  return "{" .. table.concat(parts, ",") .. "}"
+  return "{\"version\":1,\"nextRaid\":" .. quote(canonicalRaid(nextRaid)) .. ",\"players\":{" .. table.concat(body, ",") .. "}}"
 end
 
-encodeValue = function(value)
-  local kind = type(value)
-  if kind == "string" then
-    return "\"" .. escapeString(value) .. "\""
-  end
-  if kind == "number" then
-    return encodeNumber(value)
-  end
-  if kind == "boolean" then
-    if value then
-      return "true"
-    end
-    return "false"
-  end
-  if kind == "table" then
-    if isArray(value) then
-      return encodeArray(value)
-    end
-    return encodeObject(value)
-  end
-  return "null"
-end
-
-function RaidGate.EncodeJSON(value)
-  return encodeValue(value)
-end
-
-function RaidGate.DecodeJSON(text)
+local function decodeJSON(text)
   if type(text) ~= "string" or text == "" then
     return nil
   end
-  local index = 1
-  local length = #text
-
+  local index, length = 1, #text
   local function peek()
     return string.sub(text, index, index)
   end
-
   local function skip()
     while index <= length do
       local char = peek()
@@ -182,9 +150,7 @@ function RaidGate.DecodeJSON(text)
       index = index + 1
     end
   end
-
-  local parseValue
-
+  local parse
   local function parseString()
     index = index + 1
     local out = {}
@@ -196,25 +162,13 @@ function RaidGate.DecodeJSON(text)
       end
       if char == "\\" then
         local escaped = string.sub(text, index + 1, index + 1)
-        if escaped == "\"" or escaped == "\\" or escaped == "/" then
-          out[#out + 1] = escaped
-          index = index + 2
-        elseif escaped == "n" then
-          out[#out + 1] = "\n"
-          index = index + 2
-        elseif escaped == "r" then
-          out[#out + 1] = "\r"
-          index = index + 2
-        elseif escaped == "t" then
-          out[#out + 1] = "\t"
-          index = index + 2
-        elseif escaped == "u" then
-          local hex = string.sub(text, index + 2, index + 5)
-          local codepoint = tonumber(hex, 16) or 0
-          out[#out + 1] = utf8Char(codepoint)
+        if escaped == "u" then
+          local code = tonumber(string.sub(text, index + 2, index + 5), 16) or 0
+          out[#out + 1] = (code < 128) and string.char(code) or "?"
           index = index + 6
         else
-          out[#out + 1] = escaped
+          local mapped = (escaped == "n" and "\n") or (escaped == "r" and "\r") or (escaped == "t" and "\t") or escaped
+          out[#out + 1] = mapped
           index = index + 2
         end
       else
@@ -222,70 +176,52 @@ function RaidGate.DecodeJSON(text)
         index = index + 1
       end
     end
-    error("unterminated json string")
+    return nil
   end
-
   local function parseNumber()
     local start = index
     if peek() == "-" then
       index = index + 1
     end
-    local sawDigit = false
-    local sawDot = false
-    local sawExp = false
-    while index <= length do
-      local char = peek()
-      if char >= "0" and char <= "9" then
-        sawDigit = true
+    local saw = false
+    while index <= length and peek() >= "0" and peek() <= "9" do
+      saw = true
+      index = index + 1
+    end
+    if peek() == "." then
+      index = index + 1
+      while index <= length and peek() >= "0" and peek() <= "9" do
+        saw = true
         index = index + 1
-      elseif char == "." and not sawDot and not sawExp then
-        sawDot = true
-        index = index + 1
-      elseif (char == "e" or char == "E") and not sawExp and sawDigit then
-        sawExp = true
-        sawDigit = false
-        index = index + 1
-        local sign = peek()
-        if sign == "+" or sign == "-" then
-          index = index + 1
-        end
-      else
-        break
       end
     end
-    if not sawDigit then
-      error("bad json number")
+    if not saw then
+      return nil
     end
-    local number = tonumber(string.sub(text, start, index - 1))
-    if number == nil then
-      error("bad json number")
-    end
-    return number
+    return tonumber(string.sub(text, start, index - 1))
   end
-
   local function parseArray()
     index = index + 1
-    local array = RaidGate.Array()
+    local list = {}
     skip()
     if peek() == "]" then
       index = index + 1
-      return array
+      return list
     end
     while true do
-      array[#array + 1] = parseValue()
+      list[#list + 1] = parse()
       skip()
       local char = peek()
       if char == "," then
         index = index + 1
       elseif char == "]" then
         index = index + 1
-        return array
+        return list
       else
-        error("bad json array")
+        return nil
       end
     end
   end
-
   local function parseObject()
     index = index + 1
     local object = {}
@@ -297,15 +233,19 @@ function RaidGate.DecodeJSON(text)
     while true do
       skip()
       if peek() ~= "\"" then
-        error("bad json key")
+        return nil
       end
       local key = parseString()
       skip()
       if peek() ~= ":" then
-        error("bad json object")
+        return nil
       end
       index = index + 1
-      object[key] = parseValue()
+      if type(key) == "string" then
+        object[key] = parse()
+      else
+        parse()
+      end
       skip()
       local char = peek()
       if char == "," then
@@ -314,12 +254,11 @@ function RaidGate.DecodeJSON(text)
         index = index + 1
         return object
       else
-        error("bad json object")
+        return nil
       end
     end
   end
-
-  parseValue = function()
+  function parse()
     skip()
     local char = peek()
     if char == "\"" then
@@ -345,120 +284,221 @@ function RaidGate.DecodeJSON(text)
     end
     return parseNumber()
   end
-
-  local value = parseValue()
-  skip()
+  local ok, value = pcall(parse)
+  if not ok or type(value) ~= "table" then
+    return nil
+  end
   return value
 end
 
-function RaidGate.Print(message)
-  local line = PREFIX .. " " .. tostring(message)
-  if print then
-    print(line)
-    return
+-- UnitName's first return is the whole name. "Van-Gogh" is not a realm split.
+local function realmOf(unit, name, fromName)
+  if type(fromName) == "string" and fromName ~= "" then
+    return fromName
   end
-  if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
-    DEFAULT_CHAT_FRAME:AddMessage(line)
+  if type(UnitRealm) == "function" then
+    local ok, realm = pcall(UnitRealm, unit)
+    if ok and type(realm) == "string" and realm ~= "" then
+      return realm
+    end
   end
-end
-
-function RaidGate.Realm()
-  local realm = GetRealmName and GetRealmName() or nil
-  if type(realm) ~= "string" or realm == "" then
-    return "Vashai"
-  end
-  return realm
-end
-
-function RaidGate.SplitName(name)
-  if type(name) ~= "string" or name == "" then
-    return nil, nil
-  end
-  local base, realm = string.match(name, "^([^%-]+)%-(.+)$")
-  if base and realm and realm ~= "" then
-    return base, realm
-  end
-  return name, nil
-end
-
-function RaidGate.PlayerKey(name, realm)
-  local base, embedded = RaidGate.SplitName(name)
-  if not base then
+  local function suffix(token)
+    if type(token) ~= "string" then
+      return nil
+    end
+    local prefix = name .. "-"
+    if string.sub(token, 1, #prefix) == prefix then
+      local realm = string.sub(token, #prefix + 1)
+      if realm ~= "" then
+        return realm
+      end
+    end
     return nil
   end
-  if not embedded or embedded == "" then
-    embedded = realm
+  if type(GetUnitName) == "function" then
+    local ok, full = pcall(GetUnitName, unit, true)
+    local realm = ok and suffix(full) or nil
+    if realm then
+      return realm
+    end
   end
-  if type(embedded) ~= "string" or embedded == "" then
-    embedded = RaidGate.Realm()
+  local fromUnit = suffix(unit)
+  if fromUnit then
+    return fromUnit
   end
-  return base .. "-" .. embedded, base, embedded
+  if type(GetRealmName) == "function" then
+    local ok, realm = pcall(GetRealmName)
+    if ok and type(realm) == "string" and realm ~= "" then
+      return realm
+    end
+  end
+  return ""
 end
 
-function RaidGate.EnsurePlayer(key, name, realm)
-  local player = RaidGate.players[key]
-  if player then
-    if type(name) == "string" and name ~= "" then
-      player.name = name
-    end
-    if type(realm) == "string" and realm ~= "" then
-      player.realm = realm
-    end
-    return player
+local function remember(name, realm, classFile)
+  if type(name) ~= "string" or name == "" then
+    return nil
   end
-  local base, embedded = name, realm
-  if type(base) ~= "string" or base == "" then
-    base, embedded = RaidGate.SplitName(key)
+  if type(realm) ~= "string" then
+    realm = ""
   end
-  player = {
-    name = base or key,
-    realm = embedded or RaidGate.Realm(),
-    class = "",
-    role = "",
-    gearScore = 0,
-    avgItemLevel = 0,
-    gearTier = "",
-    items = {},
-    known = false,
-  }
-  RaidGate.players[key] = player
+  local key = playerKey(name, realm)
+  local bare = roster[name]
+  if realm ~= "" and type(bare) == "table" and bare ~= roster[key] then
+    if type(roster[key]) ~= "table" then
+      roster[key] = bare
+    else
+      roster[key].items = roster[key].items or {}
+      for slot, row in pairs(bare.items or {}) do
+        if roster[key].items[slot] == nil then
+          roster[key].items[slot] = row
+        end
+      end
+    end
+    if roster[name] ~= roster[key] then
+      roster[name] = nil
+    end
+  end
+  local player = roster[key]
+  if type(player) ~= "table" then
+    player = { name = name, realm = realm, class = classFile or "", items = {} }
+    roster[key] = player
+  end
+  player.name = name
+  if realm ~= "" then
+    player.realm = realm
+  end
+  if type(classFile) == "string" and classFile ~= "" then
+    player.class = classFile
+  end
+  if type(player.items) ~= "table" then
+    player.items = {}
+  end
   return player
 end
 
-function RaidGate.UnitIdentity(unit)
-  if UnitExists and not UnitExists(unit) then
-    return nil
+local function absorbPlayer(row)
+  if type(row) ~= "table" or type(row.name) ~= "string" or row.name == "" then
+    return
   end
-  if not UnitName then
-    return nil
+  local realm = row.realm
+  if type(realm) ~= "string" then
+    realm = ""
   end
-  local name, realm = UnitName(unit)
-  if type(name) ~= "string" or name == "" then
-    return nil
+  local classFile = type(row.class) == "string" and row.class or ""
+  local player = remember(row.name, realm, classFile)
+  if not player or type(row.items) ~= "table" then
+    return
   end
-  if type(realm) ~= "string" or realm == "" then
-    realm = RaidGate.Realm()
+  local items = {}
+  for _, item in pairs(row.items) do
+    if type(item) == "table" and type(item.slot) == "number" and type(item.ilvl) == "number" and type(item.quality) == "number" and type(item.equipLoc) == "string" and item.equipLoc ~= "" then
+      local slot = math.floor(item.slot)
+      if slot >= 1 and slot <= 18 and slot ~= 4 then
+        items[slot] = {
+          slot = slot,
+          ilvl = math.floor(item.ilvl + 0.5),
+          quality = math.floor(item.quality),
+          equipLoc = item.equipLoc,
+        }
+      end
+    end
   end
-  local _, classFile
-  if UnitClass then
-    _, classFile = UnitClass(unit)
+  if next(items) ~= nil then
+    player.items = items
   end
-  return name .. "-" .. realm, name, realm, classFile
 end
 
-function RaidGate.GroupUnits()
-  local units = {}
-  local inRaid = false
-  if IsInRaid then
-    inRaid = IsInRaid() and true or false
-  elseif GetNumRaidMembers and GetNumRaidMembers() > 0 then
-    inRaid = true
+local function absorbState(data)
+  if type(data) ~= "table" then
+    return
   end
-  if inRaid then
+  nextRaid = canonicalRaid(data.nextRaid)
+  local players = data.players
+  if type(players) ~= "table" then
+    return
+  end
+  if type(players[1]) == "table" then
+    for index = 1, #players do
+      absorbPlayer(players[index])
+    end
+    return
+  end
+  for _, row in pairs(players) do
+    absorbPlayer(row)
+  end
+end
+
+local function loadDB()
+  if type(RAIDGATE_DB) ~= "table" or type(RAIDGATE_DB.json) ~= "string" then
+    return
+  end
+  local data = decodeJSON(RAIDGATE_DB.json)
+  if type(data) == "table" then
+    absorbState(data)
+  end
+end
+
+local function onLoaded()
+  if booted then
+    return
+  end
+  loadDB()
+  booted = true
+  lastWrite = now()
+end
+
+-- advancedCombatLogging is a cvar. It is not an argument of LoggingCombat.
+local function enableLogging()
+  pcall(LoggingCombat, true)
+  if type(C_CVar) == "table" and type(C_CVar.SetCVar) == "function" then
+    pcall(C_CVar.SetCVar, "advancedCombatLogging", "1")
+  end
+  if type(SetCVar) == "function" then
+    pcall(SetCVar, "advancedCombatLogging", "1")
+  end
+end
+
+local function inCombat()
+  if type(InCombatLockdown) == "function" then
+    local ok, locked = pcall(InCombatLockdown)
+    if ok and locked then
+      return true
+    end
+  end
+  if type(UnitAffectingCombat) == "function" then
+    local ok, fighting = pcall(UnitAffectingCombat, "player")
+    if ok and fighting then
+      return true
+    end
+  end
+  return false
+end
+
+local function groupSize()
+  if type(IsInRaid) == "function" and IsInRaid() and type(GetNumGroupMembers) == "function" then
+    return GetNumGroupMembers() or 0
+  end
+  if type(GetNumRaidMembers) == "function" and (GetNumRaidMembers() or 0) > 0 then
+    return GetNumRaidMembers() or 0
+  end
+  if type(IsInGroup) == "function" and IsInGroup() and type(GetNumGroupMembers) == "function" then
+    return GetNumGroupMembers() or 0
+  end
+  if type(GetNumPartyMembers) == "function" and (GetNumPartyMembers() or 0) > 0 then
+    return (GetNumPartyMembers() or 0) + 1
+  end
+  return 1
+end
+
+local function groupUnits()
+  local units = {}
+  local raid = (type(IsInRaid) == "function" and IsInRaid()) or (type(GetNumRaidMembers) == "function" and (GetNumRaidMembers() or 0) > 0)
+  if raid then
     local count = 0
-    if GetNumGroupMembers then
+    if type(GetNumGroupMembers) == "function" and type(IsInRaid) == "function" and IsInRaid() then
       count = GetNumGroupMembers() or 0
-    elseif GetNumRaidMembers then
+    elseif type(GetNumRaidMembers) == "function" then
       count = GetNumRaidMembers() or 0
     end
     for index = 1, count do
@@ -466,12 +506,14 @@ function RaidGate.GroupUnits()
     end
     return units
   end
-  units[#units + 1] = "player"
+  units[1] = "player"
   local count = 0
-  if GetNumSubgroupMembers then
+  if type(GetNumSubgroupMembers) == "function" then
     count = GetNumSubgroupMembers() or 0
-  elseif GetNumPartyMembers then
+  elseif type(GetNumPartyMembers) == "function" then
     count = GetNumPartyMembers() or 0
+  elseif type(GetNumGroupMembers) == "function" and type(IsInGroup) == "function" and IsInGroup() then
+    count = math.max((GetNumGroupMembers() or 1) - 1, 0)
   end
   for index = 1, count do
     units[#units + 1] = "party" .. index
@@ -479,360 +521,35 @@ function RaidGate.GroupUnits()
   return units
 end
 
-function RaidGate.UnitByGUID(guid)
-  if type(guid) ~= "string" or guid == "" or not UnitGUID then
+local function isPlayerUnit(unit)
+  if unit == "player" then
+    return true
+  end
+  return type(UnitIsUnit) == "function" and UnitIsUnit(unit, "player") and true or false
+end
+
+local function identify(unit)
+  if type(UnitName) ~= "function" then
     return nil
   end
-  if UnitGUID("player") == guid then
-    return "player"
+  if not isPlayerUnit(unit) and type(UnitExists) == "function" and not UnitExists(unit) then
+    return nil
   end
-  local units = RaidGate.GroupUnits()
-  for index = 1, #units do
-    if UnitGUID(units[index]) == guid then
-      return units[index]
+  local name, realm = UnitName(unit)
+  if type(name) ~= "string" or name == "" or name == "Unknown" then
+    return nil
+  end
+  local classFile = ""
+  if type(UnitClass) == "function" then
+    local _, file = UnitClass(unit)
+    if type(file) == "string" then
+      classFile = file
     end
   end
-  if UnitGUID("target") == guid then
-    return "target"
-  end
-  if UnitGUID("mouseover") == guid then
-    return "mouseover"
-  end
-  return nil
+  return remember(name, realmOf(unit, name, realm), classFile)
 end
 
-function RaidGate.SyncGroup()
-  local units = RaidGate.GroupUnits()
-  for index = 1, #units do
-    local key, name, realm, classFile = RaidGate.UnitIdentity(units[index])
-    if key then
-      local player = RaidGate.EnsurePlayer(key, name, realm)
-      if type(classFile) == "string" and classFile ~= "" then
-        player.class = classFile
-      end
-    end
-  end
-end
-
-function RaidGate.AppendTopSpells(into, map, kind)
-  if type(map) ~= "table" then
-    return
-  end
-  local list = {}
-  for name, amount in pairs(map) do
-    if type(name) == "string" and type(amount) == "number" and amount > 0 then
-      list[#list + 1] = { name = name, amount = amount, kind = kind }
-    end
-  end
-  table.sort(list, function(left, right)
-    if left.amount == right.amount then
-      return left.name < right.name
-    end
-    return left.amount > right.amount
-  end)
-  local limit = #list
-  if limit > 8 then
-    limit = 8
-  end
-  for index = 1, limit do
-    into[#into + 1] = list[index]
-  end
-end
-
-function RaidGate.EffectiveRole(key, fight)
-  local player = RaidGate.players[key]
-  local role = player and player.role or ""
-  if role == "dps" or role == "healer" or role == "tank" then
-    return role, false
-  end
-  if RaidGate.Meter and RaidGate.Meter.Suggest then
-    return RaidGate.Meter.Suggest(key, fight), true
-  end
-  return "dps", true
-end
-
-function RaidGate.CycleRole(key)
-  local player = RaidGate.players[key]
-  if not player then
-    return
-  end
-  local nextRole = { dps = "healer", healer = "tank", tank = "", [""] = "dps" }
-  local role = player.role
-  if role ~= "dps" and role ~= "healer" and role ~= "tank" then
-    role = ""
-  end
-  player.role = nextRole[role]
-  RaidGate.WriteDB(false)
-end
-
-local function clampOffset(value)
-  if type(value) ~= "number" then
-    return 0
-  end
-  if value > 2000 then
-    return 2000
-  end
-  if value < -2000 then
-    return -2000
-  end
-  return value
-end
-
-local function applyFrame(frame)
-  if type(frame) ~= "table" then
-    return
-  end
-  local point = frame.point
-  local relPoint = frame.relPoint
-  if not POINTS[point] then
-    point = "CENTER"
-  end
-  if not POINTS[relPoint] then
-    relPoint = point
-  end
-  RaidGate.framePos.point = point
-  RaidGate.framePos.relPoint = relPoint
-  RaidGate.framePos.x = clampOffset(frame.x)
-  RaidGate.framePos.y = clampOffset(frame.y)
-end
-
-function RaidGate.ApplyState(data)
-  if type(data) ~= "table" then
-    return
-  end
-  if VALID_RAID[data.nextRaid] then
-    RaidGate.nextRaid = data.nextRaid
-  end
-  applyFrame(data.frame)
-  if type(data.players) == "table" then
-    for key, raw in pairs(data.players) do
-      if type(key) == "string" and type(raw) == "table" then
-        local player = RaidGate.EnsurePlayer(key, raw.name, raw.realm)
-        if type(raw.class) == "string" then
-          player.class = raw.class
-        end
-        if raw.role == "dps" or raw.role == "healer" or raw.role == "tank" then
-          player.role = raw.role
-        else
-          player.role = ""
-        end
-        player.gearScore = type(raw.gearScore) == "number" and raw.gearScore or 0
-        player.avgItemLevel = type(raw.avgItemLevel) == "number" and raw.avgItemLevel or 0
-        player.gearTier = type(raw.gearTier) == "string" and raw.gearTier or ""
-        player.items = {}
-        if type(raw.items) == "table" then
-          for index = 1, #raw.items do
-            local item = raw.items[index]
-            if type(item) == "table" then
-              player.items[#player.items + 1] = {
-                slot = item.slot,
-                ilvl = item.ilvl,
-                quality = item.quality,
-                equipLoc = item.equipLoc,
-                score = item.score,
-              }
-            end
-          end
-        end
-        player.known = player.gearTier ~= "" or #player.items > 0
-      end
-    end
-  end
-  if type(data.fight) == "table" and RaidGate.Meter and RaidGate.Meter.Restore then
-    RaidGate.Meter.Restore(data.fight)
-  end
-end
-
-function RaidGate.BuildState()
-  local players = {}
-  for key, player in pairs(RaidGate.players) do
-    local items = RaidGate.Array()
-    local gearScore = 0
-    local avgItemLevel = 0
-    local gearTier = ""
-    if player.known then
-      local source = player.items or {}
-      for index = 1, #source do
-        local item = source[index]
-        items[#items + 1] = {
-          slot = item.slot or 0,
-          ilvl = item.ilvl or 0,
-          quality = item.quality or 0,
-          equipLoc = item.equipLoc or "",
-          score = item.score or 0,
-        }
-      end
-      gearScore = player.gearScore or 0
-      avgItemLevel = player.avgItemLevel or 0
-      gearTier = player.gearTier or ""
-    end
-    players[key] = {
-      name = player.name or "",
-      realm = player.realm or "",
-      class = player.class or "",
-      role = player.role or "",
-      gearScore = gearScore,
-      avgItemLevel = avgItemLevel,
-      gearTier = gearTier,
-      items = items,
-    }
-  end
-
-  local fightOut = {
-    zone = "",
-    startedAt = 0,
-    endedAt = 0,
-    seconds = 0,
-    players = {},
-  }
-  local sourceFight = RaidGate.Meter and RaidGate.Meter.Snapshot and RaidGate.Meter.Snapshot()
-  if sourceFight then
-    fightOut.zone = sourceFight.zone or ""
-    fightOut.startedAt = sourceFight.startedAt or 0
-    fightOut.endedAt = sourceFight.endedAt or 0
-    fightOut.seconds = sourceFight.seconds or 0
-    for key, row in pairs(sourceFight.players or {}) do
-      local spells = RaidGate.Array()
-      RaidGate.AppendTopSpells(spells, row.spells and row.spells.damage, "damage")
-      RaidGate.AppendTopSpells(spells, row.spells and row.spells.healing, "healing")
-      fightOut.players[key] = {
-        damage = row.damage or 0,
-        healing = row.healing or 0,
-        overheal = row.overheal or 0,
-        damageTaken = row.damageTaken or 0,
-        deaths = row.deaths or 0,
-        spells = spells,
-      }
-    end
-  end
-
-  return {
-    version = 1,
-    realm = RaidGate.Realm(),
-    nextRaid = RaidGate.nextRaid or "deeps",
-    players = players,
-    fight = fightOut,
-    frame = {
-      point = RaidGate.framePos.point or "CENTER",
-      relPoint = RaidGate.framePos.relPoint or "CENTER",
-      x = RaidGate.framePos.x or 0,
-      y = RaidGate.framePos.y or 0,
-    },
-  }
-end
-
-function RaidGate.LoadDB()
-  if type(RAIDGATE_DB) ~= "table" then
-    RAIDGATE_DB = { json = "", updated = 0 }
-  end
-  if type(RAIDGATE_DB.json) ~= "string" then
-    RAIDGATE_DB.json = ""
-  end
-  if type(RAIDGATE_DB.updated) ~= "number" then
-    RAIDGATE_DB.updated = 0
-  end
-  if RAIDGATE_DB.json ~= "" then
-    local ok, data = pcall(RaidGate.DecodeJSON, RAIDGATE_DB.json)
-    if ok and type(data) == "table" then
-      RaidGate.ApplyState(data)
-    end
-  end
-  if not VALID_RAID[RaidGate.nextRaid] then
-    RaidGate.nextRaid = "deeps"
-  end
-end
-
-function RaidGate.WriteDB(force)
-  local now = GetTime and GetTime() or nil
-  if not force and now and RaidGate.lastWrite and (now - RaidGate.lastWrite) < JSON_INTERVAL then
-    return
-  end
-  local built, payload = pcall(RaidGate.BuildState)
-  if not built or type(payload) ~= "table" then
-    return
-  end
-  local encoded, json = pcall(RaidGate.EncodeJSON, payload)
-  if not encoded or type(json) ~= "string" then
-    return
-  end
-  if type(RAIDGATE_DB) ~= "table" then
-    RAIDGATE_DB = {}
-  end
-  RAIDGATE_DB.json = json
-  local updated = 0
-  if GetServerTime then
-    updated = GetServerTime() or 0
-  elseif time then
-    updated = time() or 0
-  end
-  RAIDGATE_DB.updated = updated
-  if now then
-    RaidGate.lastWrite = now
-  end
-end
-
-local didLoginLog = false
-
-local function setAdvancedLogging()
-  if C_CVar and C_CVar.SetCVar then
-    C_CVar.SetCVar("advancedCombatLogging", "1")
-  elseif SetCVar then
-    SetCVar("advancedCombatLogging", "1")
-  end
-end
-
-local function groupSize()
-  if IsInRaid and IsInRaid() and GetNumGroupMembers then
-    return GetNumGroupMembers() or 0
-  end
-  if IsInGroup and IsInGroup() and GetNumGroupMembers then
-    return GetNumGroupMembers() or 0
-  end
-  if GetNumRaidMembers and (GetNumRaidMembers() or 0) > 0 then
-    return GetNumRaidMembers()
-  end
-  if GetNumPartyMembers and (GetNumPartyMembers() or 0) > 0 then
-    return (GetNumPartyMembers() or 0) + 1
-  end
-  return 1
-end
-
-local function readInstance()
-  local inside, kind = false, "none"
-  if IsInInstance then
-    local ok, inInstance, instanceType = pcall(IsInInstance)
-    if ok then
-      inside = inInstance and true or false
-      if type(instanceType) == "string" and instanceType ~= "" then
-        kind = instanceType
-      end
-    end
-  end
-  local name, maxPlayers, instanceId = "", 0, 0
-  if GetInstanceInfo then
-    local ok, infoName, infoType, _, _, infoMax, _, _, infoId = pcall(GetInstanceInfo)
-    if ok then
-      if type(infoName) == "string" then
-        name = infoName
-      end
-      if type(infoType) == "string" and infoType ~= "" then
-        kind = infoType
-      end
-      if type(infoMax) == "number" then
-        maxPlayers = infoMax
-      end
-      if type(infoId) == "number" then
-        instanceId = infoId
-      end
-    end
-  end
-  if kind == "party" or kind == "raid" then
-    inside = true
-  end
-  return inside, kind, name, maxPlayers, instanceId
-end
-
-local function codeForInstance(name)
+local function mapRaid(name)
   local lower = string.lower(name or "")
   if string.find(lower, "barrow", 1, true) or string.find(lower, "deeps", 1, true) then
     return "deeps"
@@ -843,271 +560,411 @@ local function codeForInstance(name)
   if string.find(lower, "onyxia", 1, true) then
     return "onyxia"
   end
-  if string.find(lower, "molten core", 1, true) then
-    return "mc"
-  end
-  if string.find(lower, "blackwing", 1, true) then
-    return "bwl"
-  end
-  if string.find(lower, "naxx", 1, true) then
-    return "naxx"
-  end
-  if string.find(lower, "ahn", 1, true) and string.find(lower, "qiraj", 1, true) then
-    return "aq"
-  end
   return nil
 end
 
-function RaidGate.DetectPlace()
-  local inside, kind, name, maxPlayers, instanceId = readInstance()
-  local grouped = groupSize() >= 2
-  local inInstance = inside and (kind == "party" or kind == "raid") and grouped
-  if not inInstance then
-    if RaidGate.place then
-      RaidGate.place = nil
-      RaidGate.Print("Left the instance.")
-      if RaidGate.UI and RaidGate.UI.UpdateTitle then
-        RaidGate.UI.UpdateTitle()
+local function instanceInfo()
+  local kind, name = "none", ""
+  if type(IsInInstance) == "function" then
+    local ok, _, instanceType = pcall(IsInInstance)
+    if ok and type(instanceType) == "string" and instanceType ~= "" then
+      kind = instanceType
+    end
+  end
+  if type(GetInstanceInfo) == "function" then
+    local ok, infoName, infoType = pcall(GetInstanceInfo)
+    if ok then
+      if type(infoName) == "string" and infoName ~= "" then
+        name = infoName
+      end
+      if type(infoType) == "string" and infoType ~= "" then
+        if infoType == "party" or infoType == "raid" or (kind ~= "party" and kind ~= "raid") then
+          kind = infoType
+        end
       end
     end
+  end
+  return kind, name
+end
+
+local function setStatus(text, red, green, blue)
+  if not statusText then
     return
   end
-  local key = tostring(instanceId) .. ":" .. (name or "")
-  if RaidGate.place and RaidGate.place.key == key then
-    return
-  end
-  local code = codeForInstance(name)
-  RaidGate.place = {
-    key = key,
-    name = name or "",
-    kind = kind,
-    maxPlayers = maxPlayers,
-    code = code or "",
-  }
-  RaidGate.EnableLogging(true)
-  if code and VALID_RAID[code] and code ~= RaidGate.nextRaid then
-    RaidGate.nextRaid = code
-    RaidGate.WriteDB(false)
-  end
-  if RaidGate.UI and RaidGate.UI.UpdateTitle then
-    RaidGate.UI.UpdateTitle()
-  end
-  if RaidGate.UI and RaidGate.UI.Show then
-    RaidGate.UI.Show()
-  end
-  local shown = name ~= "" and name or "Instance"
-  if code then
-    RaidGate.Print(shown .. ". Scoring this raid.")
-  elseif kind == "raid" then
-    RaidGate.Print(shown .. ". Raid detected. Combat log is on.")
-  else
-    RaidGate.Print(shown .. ". Dungeon detected. Combat log is on.")
+  statusText:SetText(text)
+  statusText:SetTextColor(red, green, blue)
+end
+
+local function showWindow()
+  if window and not window:IsShown() then
+    window:Show()
   end
 end
 
-local function detectSoon()
-  if C_Timer and C_Timer.After then
-    C_Timer.After(1, RaidGate.DetectPlace)
-    return
-  end
-  RaidGate.DetectPlace()
-end
-
-function RaidGate.EnableLogging(fromSlash)
-  if fromSlash then
-    if LoggingCombat then
-      pcall(LoggingCombat, true)
+local function refreshPlace()
+  local kind, name = instanceInfo()
+  local partyOrRaid = kind == "party" or kind == "raid"
+  if partyOrRaid and name ~= "" then
+    local code = mapRaid(name)
+    if code then
+      nextRaid = code
     end
-    -- advancedCombatLogging is a cvar, not an argument of LoggingCombat.
-    pcall(setAdvancedLogging)
-    return
   end
-  if didLoginLog then
-    return
-  end
-  didLoginLog = true
-  local on = false
-  if LoggingCombat then
-    local ok, state = pcall(LoggingCombat)
-    on = ok and state and true or false
-  end
-  if not on then
-    if LoggingCombat then
-      pcall(LoggingCombat, true)
-    end
-    pcall(setAdvancedLogging)
-  end
-end
-
-function RaidGate.Slash(message)
-  message = string.lower(message or "")
-  message = string.match(message, "^%s*(.-)%s*$") or ""
-  if message == "" or message == "toggle" or message == "show" then
-    if RaidGate.UI and RaidGate.UI.Toggle then
-      RaidGate.UI.Toggle()
-    end
-    return
-  end
-  if message == "log" then
-    RaidGate.EnableLogging(true)
-    RaidGate.Print("combat log enabled")
-    return
-  end
-  local raid = string.match(message, "^next%s+(%S+)$")
-  if message == "next" or raid then
-    if raid and VALID_RAID[raid] then
-      RaidGate.nextRaid = raid
-      RaidGate.WriteDB(false)
-      if RaidGate.UI and RaidGate.UI.UpdateTitle then
-        RaidGate.UI.UpdateTitle()
+  if partyOrRaid and groupSize() >= 2 then
+    if name ~= "" and name ~= entryName then
+      if announced then
+        say("Left the instance.")
+        announced = false
       end
-      RaidGate.Print("next raid set to " .. raid)
+      entryName = name
+    end
+    local label = entryName or name
+    if type(label) == "string" and label ~= "" then
+      setStatus("Recording: " .. label, 0.35, 1, 0.35)
     else
-      RaidGate.Print("usage: /raidgate next deeps|hyjal|onyxia")
+      setStatus("Recording", 0.35, 1, 0.35)
+    end
+    if entryName and not announced then
+      announced = true
+      say(entryName .. ". Recording.")
+      showWindow()
     end
     return
   end
-  RaidGate.Print("usage: /raidgate, /raidgate log, /raidgate next deeps|hyjal|onyxia")
+  if not partyOrRaid then
+    if announced then
+      say("Left the instance.")
+    end
+    announced = false
+    entryName = nil
+  end
+  setStatus("Not recording", 0.75, 0.75, 0.75)
 end
 
-SLASH_RAIDGATE1 = "/raidgate"
-SlashCmdList = SlashCmdList or {}
-SlashCmdList["RAIDGATE"] = function(message)
-  RaidGate.Slash(message)
+local function itemFromLink(link)
+  if type(GetItemInfo) ~= "function" or type(link) ~= "string" or link == "" then
+    return nil
+  end
+  local ok, name, _, quality, ilvl, _, _, _, _, equipLoc = pcall(GetItemInfo, link)
+  if not ok or type(name) ~= "string" or name == "" then
+    return nil
+  end
+  if type(quality) ~= "number" or type(ilvl) ~= "number" or type(equipLoc) ~= "string" or equipLoc == "" then
+    return nil
+  end
+  return {
+    ilvl = math.floor(ilvl + 0.5),
+    quality = math.floor(quality),
+    equipLoc = equipLoc,
+  }
 end
 
-function RaidGate.StartTimers()
-  if RaidGate.timersStarted then
+-- GetItemInfo nil is an uncached item. Skip it. Do not store zeros.
+local function readUnit(unit, replaceEmpty)
+  local player = identify(unit)
+  if not player or type(GetInventoryItemLink) ~= "function" then
     return
   end
-  RaidGate.timersStarted = true
-  if C_Timer and C_Timer.NewTicker then
-    C_Timer.NewTicker(1, function()
-      if RaidGate.Gear and RaidGate.Gear.Tick then
-        RaidGate.Gear.Tick()
+  local rows, linked, missed = {}, 0, 0
+  for index = 1, #SLOTS do
+    local slot = SLOTS[index]
+    local ok, link = pcall(GetInventoryItemLink, unit, slot)
+    if ok and type(link) == "string" and link ~= "" then
+      linked = linked + 1
+      local info = itemFromLink(link)
+      if info then
+        info.slot = slot
+        rows[slot] = info
+      else
+        missed = missed + 1
+        if player.items[slot] then
+          rows[slot] = player.items[slot]
+        end
       end
-    end)
-    C_Timer.NewTicker(JSON_INTERVAL, function()
-      RaidGate.WriteDB(false)
-    end)
-    C_Timer.NewTicker(0.5, function()
-      if RaidGate.UI and RaidGate.UI.Refresh and RaidGateFrame and RaidGateFrame:IsShown() then
-        RaidGate.UI.Refresh()
-      end
-    end)
+    end
+  end
+  if linked == 0 or (missed == linked and next(rows) == nil) then
     return
   end
-  local eventFrame = RaidGate.eventFrame
-  if not eventFrame then
+  if replaceEmpty or isPlayerUnit(unit) then
+    player.items = rows
     return
   end
-  local gearWait, jsonWait, uiWait = 0, 0, 0
-  eventFrame:SetScript("OnUpdate", function(_, elapsed)
-    elapsed = elapsed or 0
-    gearWait = gearWait + elapsed
-    jsonWait = jsonWait + elapsed
-    uiWait = uiWait + elapsed
-    if gearWait >= 1 then
-      gearWait = 0
-      if RaidGate.Gear and RaidGate.Gear.Tick then
-        RaidGate.Gear.Tick()
-      end
+  for slot, row in pairs(rows) do
+    player.items[slot] = row
+  end
+end
+
+local function wantInspect(unit)
+  if isPlayerUnit(unit) then
+    return true
+  end
+  if type(UnitExists) == "function" and not UnitExists(unit) then
+    return false
+  end
+  if type(UnitIsPlayer) == "function" and not UnitIsPlayer(unit) then
+    return false
+  end
+  if type(UnitIsConnected) == "function" and not UnitIsConnected(unit) then
+    return false
+  end
+  if type(CanInspect) == "function" and not CanInspect(unit) then
+    return false
+  end
+  return true
+end
+
+local function nextInspectUnit()
+  local units = groupUnits()
+  local count = #units
+  if count < 1 then
+    return nil
+  end
+  if inspectCursor < 1 or inspectCursor > count then
+    inspectCursor = 1
+  end
+  local start = inspectCursor
+  repeat
+    local unit = units[inspectCursor]
+    inspectCursor = inspectCursor + 1
+    if inspectCursor > count then
+      inspectCursor = 1
     end
-    if jsonWait >= JSON_INTERVAL then
-      jsonWait = 0
-      RaidGate.WriteDB(false)
+    if wantInspect(unit) then
+      return unit
     end
-    if uiWait >= 0.5 then
-      uiWait = 0
-      if RaidGate.UI and RaidGate.UI.Refresh and RaidGateFrame and RaidGateFrame:IsShown() then
-        RaidGate.UI.Refresh()
-      end
+  until inspectCursor == start
+  return nil
+end
+
+local function finishInspect(replaceEmpty)
+  local unit = pendingUnit
+  pendingUnit, pendingGUID, pendingAt = nil, nil, 0
+  if unit then
+    -- Read links before ClearInspectPlayer. Clearing first drops the gear.
+    readUnit(unit, replaceEmpty)
+  end
+  if type(ClearInspectPlayer) == "function" then
+    pcall(ClearInspectPlayer)
+  end
+end
+
+local function pumpInspect(at)
+  if type(NotifyInspect) ~= "function" or inCombat() then
+    return
+  end
+  if pendingUnit then
+    if at - pendingAt >= INSPECT_TIMEOUT then
+      finishInspect(false)
+    else
+      return
     end
+  end
+  if at - inspectAt < INSPECT_INTERVAL then
+    return
+  end
+  local unit = nextInspectUnit()
+  if not unit then
+    return
+  end
+  inspectAt = at
+  local guid = type(UnitGUID) == "function" and UnitGUID(unit) or nil
+  local ok, accepted = pcall(NotifyInspect, unit)
+  if ok and accepted ~= false then
+    pendingUnit, pendingGUID, pendingAt = unit, guid, at
+  end
+end
+
+local function onInspectReady(guid)
+  if not pendingUnit then
+    return
+  end
+  if type(guid) == "string" and guid ~= "" and type(pendingGUID) == "string" and guid ~= pendingGUID then
+    return
+  end
+  finishInspect(true)
+end
+
+local function writeDB(force)
+  if not booted then
+    return
+  end
+  local at = now()
+  if not force and (at - lastWrite) < JSON_INTERVAL then
+    return
+  end
+  if type(RAIDGATE_DB) ~= "table" then
+    RAIDGATE_DB = {}
+  end
+  RAIDGATE_DB.json = encodeState()
+  RAIDGATE_DB.updated = stamp()
+  lastWrite = at
+end
+
+local function tick()
+  if not booted then
+    return
+  end
+  refreshPlace()
+  local at = now()
+  if not inCombat() then
+    if at - lastPlayerRead >= 1 then
+      lastPlayerRead = at
+      readUnit("player")
+    end
+    pumpInspect(at)
+  end
+  writeDB(false)
+end
+
+local function toggleWindow()
+  if not window then
+    return
+  end
+  if window:IsShown() then
+    window:Hide()
+    return
+  end
+  refreshPlace()
+  window:Show()
+end
+
+local function paint(texture, red, green, blue, alpha)
+  if not texture then
+    return
+  end
+  if texture.SetColorTexture then
+    texture:SetColorTexture(red, green, blue, alpha)
+    return
+  end
+  if texture.SetTexture then
+    texture:SetTexture("Interface\\Buttons\\WHITE8X8")
+  end
+  if texture.SetVertexColor then
+    texture:SetVertexColor(red, green, blue, alpha)
+  end
+end
+
+local function createWindow()
+  window = CreateFrame("Frame", "RaidGateFrame", UIParent)
+  window:SetSize(260, 72)
+  window:SetFrameStrata("MEDIUM")
+  window:SetMovable(true)
+  window:SetClampedToScreen(true)
+  window:EnableMouse(true)
+  window:SetPoint("TOP", UIParent, "TOP", 0, -160)
+  window:Hide()
+  if window.RegisterForDrag then
+    window:RegisterForDrag("LeftButton")
+  end
+  window:SetScript("OnDragStart", function(self)
+    self:StartMoving()
+  end)
+  window:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+  end)
+  local background = window:CreateTexture(nil, "BACKGROUND")
+  background:SetPoint("TOPLEFT", 0, 0)
+  background:SetPoint("BOTTOMRIGHT", 0, 0)
+  paint(background, 0.05, 0.04, 0.03, 0.92)
+  local title = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  title:SetPoint("TOPLEFT", 12, -10)
+  title:SetText("RaidGate")
+  title:SetTextColor(0.78, 0.61, 0.43)
+  statusText = window:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  statusText:SetPoint("TOPLEFT", 12, -32)
+  statusText:SetPoint("RIGHT", window, "RIGHT", -28, 0)
+  statusText:SetJustifyH("LEFT")
+  if statusText.SetWordWrap then
+    statusText:SetWordWrap(true)
+  end
+  setStatus("Not recording", 0.75, 0.75, 0.75)
+  local closeButton = CreateFrame("Button", nil, window)
+  closeButton:SetSize(18, 18)
+  closeButton:SetPoint("TOPRIGHT", -6, -6)
+  local closeText = closeButton:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  closeText:SetPoint("CENTER")
+  closeText:SetText("x")
+  closeButton:SetScript("OnClick", function()
+    window:Hide()
   end)
 end
 
-local eventFrame = CreateFrame("Frame")
-RaidGate.eventFrame = eventFrame
-
-eventFrame:SetScript("OnEvent", function(_, event, ...)
+local function onEvent(event, arg1)
   if event == "ADDON_LOADED" then
-    local name = ...
-    if name ~= ADDON then
-      return
-    end
-    RaidGate.LoadDB()
-    if RaidGate.UI and RaidGate.UI.Restore then
-      RaidGate.UI.Restore()
+    if arg1 == "RaidGate" then
+      onLoaded()
     end
     return
   end
   if event == "PLAYER_LOGIN" then
-    RaidGate.EnableLogging(false)
-    RaidGate.SyncGroup()
-    if RaidGate.Gear and RaidGate.Gear.ReadUnit then
-      RaidGate.Gear.ReadUnit("player")
-    end
-    RaidGate.StartTimers()
-    RaidGate.WriteDB(false)
-    detectSoon()
+    onLoaded()
+    enableLogging()
+    refreshPlace()
     return
   end
-  if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
-    detectSoon()
+  if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
+    onLoaded()
+    refreshPlace()
     return
   end
   if event == "PLAYER_LEAVING_WORLD" or event == "PLAYER_LOGOUT" then
-    -- Reload and logout flush SavedVariables from this table, so do not wait out the 30s window.
-    RaidGate.WriteDB(true)
+    onLoaded()
+    writeDB(true)
     return
   end
   if event == "PLAYER_EQUIPMENT_CHANGED" then
-    if RaidGate.Gear and RaidGate.Gear.ReadUnit then
-      RaidGate.Gear.ReadUnit("player")
+    if not inCombat() then
+      readUnit("player")
     end
     return
   end
   if event == "INSPECT_READY" then
-    if RaidGate.Gear and RaidGate.Gear.OnInspectReady then
-      RaidGate.Gear.OnInspectReady(...)
-    end
+    onInspectReady(arg1)
+  end
+end
+
+driver = CreateFrame("Frame", "RaidGateDriver", UIParent)
+driver:SetSize(1, 1)
+driver:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
+driver:Show()
+createWindow()
+local elapsedWait = 0
+driver:SetScript("OnUpdate", function(_, elapsed)
+  elapsedWait = elapsedWait + (elapsed or 0)
+  if elapsedWait < 0.25 then
     return
   end
-  if event == "COMBAT_LOG_EVENT_UNFILTERED" then
-    if RaidGate.Meter and RaidGate.Meter.OnCombatLog then
-      RaidGate.Meter.OnCombatLog()
-    end
-    return
+  elapsedWait = 0
+  tick()
+end)
+driver:SetScript("OnEvent", function(_, event, ...)
+  local first = ...
+  if first == nil then
+    first = arg1
   end
-  if event == "ENCOUNTER_START" then
-    if RaidGate.Meter and RaidGate.Meter.OnEncounterStart then
-      RaidGate.Meter.OnEncounterStart()
-    end
-    return
-  end
-  if event == "ENCOUNTER_END" then
-    if RaidGate.Meter and RaidGate.Meter.OnEncounterEnd then
-      RaidGate.Meter.OnEncounterEnd()
-    end
-    return
-  end
-  if event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
-    RaidGate.SyncGroup()
-    detectSoon()
-  end
+  onEvent(event, first)
 end)
 
-eventFrame:RegisterEvent("ADDON_LOADED")
-eventFrame:RegisterEvent("PLAYER_LOGIN")
-eventFrame:RegisterEvent("PLAYER_LEAVING_WORLD")
-eventFrame:RegisterEvent("PLAYER_LOGOUT")
-eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
-eventFrame:RegisterEvent("INSPECT_READY")
-eventFrame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
-eventFrame:RegisterEvent("ENCOUNTER_START")
-eventFrame:RegisterEvent("ENCOUNTER_END")
-eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
-eventFrame:RegisterEvent("PARTY_MEMBERS_CHANGED")
-eventFrame:RegisterEvent("RAID_ROSTER_UPDATE")
-eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-eventFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+local EVENTS = {
+  "ADDON_LOADED",
+  "PLAYER_LOGIN",
+  "PLAYER_ENTERING_WORLD",
+  "PLAYER_LEAVING_WORLD",
+  "PLAYER_LOGOUT",
+  "ZONE_CHANGED_NEW_AREA",
+  "GROUP_ROSTER_UPDATE",
+  "PARTY_MEMBERS_CHANGED",
+  "RAID_ROSTER_UPDATE",
+  "PLAYER_EQUIPMENT_CHANGED",
+  "INSPECT_READY",
+}
+for index = 1, #EVENTS do
+  driver:RegisterEvent(EVENTS[index])
+end
+
+SLASH_RAIDGATE1 = "/raidgate"
+SlashCmdList = SlashCmdList or {}
+SlashCmdList["RAIDGATE"] = function()
+  toggleWindow()
+end

@@ -78,6 +78,13 @@ h2 {
   color: #e0c48a;
 }
 
+.edition {
+  margin: 6px 0 0;
+  text-align: center;
+  color: #cbbfa6;
+  font-size: 16px;
+}
+
 .meta, .submeta {
   margin: 8px 0 0;
   text-align: center;

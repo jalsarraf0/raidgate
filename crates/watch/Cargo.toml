@@ -1,0 +1,18 @@
+[package]
+name = "raidgate-watch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "raidgate-watch"
+path = "src/main.rs"
+
+[dependencies]
+raidgate-model = { path = "../model" }
+raidgate-parse = { path = "../parse" }
+raidgate-score = { path = "../score" }
+serde_json = "1"
+sha2 = "0.10"
+# tls is rustls. Cookies stay off; the agent follows at most two redirects.
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }

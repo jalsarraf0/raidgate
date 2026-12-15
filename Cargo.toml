@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/model",
+    "crates/parse",
+    "crates/score",
+    "crates/server",
+    "crates/watch",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.2.0"
