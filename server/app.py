@@ -624,7 +624,7 @@ async def post_logs(request: Request):
         raise HTTPException(status_code=400, detail="empty log")
     text = log_bytes.decode("utf-8-sig", errors="replace")
     parsed = parse_combat_log(text)
-    fights = parsed["fights"]
+    fights = [fight for fight in parsed["fights"] if fight.get("players")]
     if not fights:
         raise HTTPException(status_code=400, detail="empty log")
     # The multipart boundary changes on every upload, so the digest is the log file.

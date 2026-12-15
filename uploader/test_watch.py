@@ -46,6 +46,11 @@ class WatchTests(unittest.TestCase):
                 handle.write('RAIDGATE_DB = { json = "{\\"nextRaid\\":\\"hyjal\\"}", }')
             log_path, saved_path = find_files(tmp)
             self.assertTrue(log_path.endswith("WoWCombatLog.txt"))
+            dated = os.path.join(tmp, "Logs", "WoWCombatLog-121526_152038.txt")
+            with open(dated, "w", encoding="utf-8") as handle:
+                handle.write("newer")
+            newer, _saved_again = find_files(tmp)
+            self.assertEqual(newer, dated)
             self.assertEqual(saved_path, saved)
             self.assertEqual(next_raid(saved), "hyjal")
             self.assertEqual(next_raid(None), "deeps")

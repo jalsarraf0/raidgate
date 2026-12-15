@@ -63,9 +63,14 @@ def sha256_file(path):
 
 
 def find_files(root):
-    log_path = os.path.join(root, "Logs", "WoWCombatLog.txt")
-    if not os.path.isfile(log_path):
-        log_path = None
+    logs = os.path.join(root, "Logs")
+    found = []
+    if os.path.isdir(logs):
+        for name in os.listdir(logs):
+            if name == "WoWCombatLog.txt" or (name.startswith("WoWCombatLog-") and name.endswith(".txt")):
+                found.append(os.path.join(logs, name))
+    found.sort(key=lambda item: os.path.getmtime(item), reverse=True)
+    log_path = found[0] if found else None
     saved = []
     wtf = os.path.join(root, "WTF")
     if os.path.isdir(wtf):

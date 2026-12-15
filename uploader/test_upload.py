@@ -115,6 +115,7 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(calls[0].full_url, "https://example.test/api/v1/logs")
         self.assertEqual(calls[0].get_method(), "POST")
         self.assertEqual(calls[0].get_header("Authorization"), "Bearer secret-token")
+        self.assertEqual(calls[0].get_header("User-agent"), "RaidGate/1.0")
         body = calls[0].data
         self.assertIn(b'name="log"', body)
         self.assertIn(b'name="nextRaid"', body)

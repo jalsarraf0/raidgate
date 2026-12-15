@@ -83,6 +83,29 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(by_name["Cyndus"]["healing"], 40)
         self.assertEqual(by_name["Cyndus"]["overheal"], 5)
 
+    def test_advanced_forever_line_uses_the_later_amount(self):
+        fields = [""] * 36
+        fields[0] = "SPELL_DAMAGE"
+        fields[1] = "Player-1"
+        fields[2] = "Aludra-Vashai-PvP-US"
+        fields[3] = "0x511"
+        fields[4] = "0x0"
+        fields[5] = "Creature-1"
+        fields[6] = "Ravasaur"
+        fields[7] = "0xa48"
+        fields[8] = "0x0"
+        fields[9] = "11567"
+        fields[10] = "Heroic Strike"
+        fields[11] = "0x1"
+        fields[31] = "371"
+        fields[32] = "0"
+        text = _line("15:30:32.901", ",".join(fields))
+        player = parse_combat_log(text)["fights"][0]["players"][0]
+        self.assertEqual(player["name"], "Aludra")
+        self.assertEqual(player["realm"], "Vashai-PvP-US")
+        self.assertEqual(player["damage"], 371)
+        self.assertEqual(player["spells"][0]["name"], "Heroic Strike")
+
     def test_events_outside_encounter_are_ignored(self):
         text = "\n".join(
             [
@@ -94,11 +117,11 @@ class ParserTests(unittest.TestCase):
             ]
         )
         result = parse_combat_log(text)
-        self.assertEqual(len(result["fights"]), 1)
-        fight = result["fights"][0]
-        self.assertEqual(fight["zone"], "Magmadar")
-        self.assertEqual(fight["seconds"], 2.0)
-        self.assertEqual(fight["players"][0]["damage"], 10)
+        mag = next(fight for fight in result["fights"] if fight["zone"] == "Magmadar")
+        self.assertEqual(mag["seconds"], 2.0)
+        self.assertEqual(mag["players"][0]["damage"], 10)
+        outside = [fight for fight in result["fights"] if fight["zone"] != "Magmadar"]
+        self.assertEqual(sum(player["damage"] for fight in outside for player in fight["players"]), 9999 + 8888)
 
     def test_two_encounters_are_two_fights(self):
         text = "\n".join(

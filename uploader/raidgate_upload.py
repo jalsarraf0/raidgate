@@ -210,6 +210,8 @@ def _post_report(server, token, report):
 
 def _open(url, token, body, headers):
     request = urllib.request.Request(url, data=body, method="POST")
+    # Cloudflare rejects urllib's default agent with HTTP 403.
+    request.add_header("User-Agent", "RaidGate/1.0")
     request.add_header("Authorization", f"Bearer {token}")
     for name, value in headers.items():
         request.add_header(name, value)

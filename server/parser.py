@@ -59,7 +59,8 @@ def parse_combat_log(text: str) -> dict:
                     current = None
                 continue
             if current is None:
-                continue
+                # Damage between bosses still belongs in the log.
+                current = _new_fight("")
         current["times"].append(event["time"])
         _apply_event(current, event, pets)
 
@@ -136,10 +137,11 @@ def _is_pet_or_guardian(flags: int) -> bool:
 
 
 def _split_name(token: str) -> tuple[str, str]:
-    if token.count("-") != 1:
+    # Forever names look like Aludra-Vashai-PvP-US. The character is the first piece.
+    if "-" not in token:
         return token, ""
     name, realm = token.split("-", 1)
-    if _name_token(name, allow_space=False) and _name_token(realm, allow_space=True):
+    if _name_token(name, allow_space=False) and realm:
         return name, realm
     return token, ""
 
@@ -240,7 +242,17 @@ def _apply_event(fight: dict, event: dict, pets: dict[str, str]) -> None:
     suffix = fields[9:]
     spell_name = None
     overheal = None
-    if name == "SWING_DAMAGE":
+    advanced_spell = name != "SWING_DAMAGE" and len(fields) >= 36
+    advanced_swing = name == "SWING_DAMAGE" and len(fields) >= 35
+    if advanced_swing:
+        # Advanced lines put unit health and coordinates before the hit amount.
+        amount = _parse_int(fields[28])
+        overheal = _parse_int(fields[29]) if len(fields) > 29 else None
+    elif advanced_spell:
+        spell_name = fields[10]
+        amount = _parse_int(fields[31])
+        overheal = _parse_int(fields[32]) if len(fields) > 32 else None
+    elif name == "SWING_DAMAGE":
         if not suffix:
             return
         amount = _parse_int(suffix[0])
