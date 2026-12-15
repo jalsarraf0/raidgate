@@ -456,13 +456,18 @@
       else if (row.no) no.push(name);
       else if (row.backup) backup.push(name);
     });
+    function nameList(names) {
+      if (names.length < 2) return names.join("");
+      if (names.length === 2) return names[0] + " and " + names[1];
+      return names.slice(0, -1).join(", ") + ", and " + names[names.length - 1];
+    }
     var bits = [
       bosses.length + (bosses.length === 1 ? " boss" : " bosses"),
       deaths + (deaths === 1 ? " death" : " deaths")
     ];
-    if (yes.length) bits.push(yes.join(", ") + (yes.length === 1 ? " is yes on every boss" : " are yes on every boss"));
-    if (backup.length) bits.push(backup.join(", ") + (backup.length === 1 ? " stays backup" : " stay backup"));
-    if (no.length) bits.push(no.join(", ") + (no.length === 1 ? " has a no" : " have a no"));
+    if (yes.length) bits.push(nameList(yes) + (yes.length === 1 ? " is yes on every boss" : " are yes on every boss"));
+    if (backup.length) bits.push(nameList(backup) + (backup.length === 1 ? " stays backup" : " stay backup"));
+    if (no.length) bits.push(nameList(no) + (no.length === 1 ? " has a no" : " have a no"));
     var next = zoneName((run && run.nextRaid) || (report && report.nextRaid));
     if (next) bits.push("Next " + next);
     return bits.join(". ") + ".";
