@@ -114,6 +114,9 @@ struct FightOut {
     seconds: f64,
     duplicate: bool,
     players: Vec<PlayerOut>,
+    /// Batch digest. Not part of the public JSON.
+    #[serde(skip)]
+    body_sha256: String,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +136,14 @@ struct PlayersOut {
 struct DuplicateOut {
     duplicate: bool,
     id: i64,
+}
+
+struct FightHead {
+    id: i64,
+    zone: String,
+    next_raid: String,
+    seconds: f64,
+    sha: String,
 }
 
 enum Outcome {
@@ -175,7 +186,8 @@ impl Memory {
         }
         let mut last_id = 0;
         let mut last = None;
-        for fight in fights {
+        let count = fights.len();
+        for (index, fight) in fights.iter().enumerate() {
             let id = self.next_id;
             self.next_id += 1;
             last_id = id;
@@ -186,6 +198,7 @@ impl Memory {
                 seconds: fight.seconds,
                 duplicate: false,
                 players: fight.players.clone(),
+                body_sha256: fight_sha(hash, index, count),
             };
             last = Some(stored.clone());
             self.fights.push(stored);
@@ -195,7 +208,19 @@ impl Memory {
     }
 
     fn latest(&self) -> Option<FightOut> {
-        self.fights.last().cloned()
+        let heads: Vec<FightHead> = self
+            .fights
+            .iter()
+            .map(|fight| FightHead {
+                id: fight.id,
+                zone: fight.zone.clone(),
+                next_raid: fight.next_raid.clone(),
+                seconds: fight.seconds,
+                sha: fight.body_sha256.clone(),
+            })
+            .collect();
+        let id = choose_latest(&heads)?.id;
+        self.fights.iter().find(|fight| fight.id == id).cloned()
     }
 
     fn players(&self) -> Vec<PlayerOut> {
@@ -488,6 +513,70 @@ fn token_eq(expected: &str, supplied: &str) -> bool {
     diff == 0
 }
 
+/// Last fight keeps the bare digest so a repeated post still matches.
+/// Earlier fights in that batch are `digest#index`.
+fn fight_sha(hash: &str, index: usize, count: usize) -> String {
+    if count == 0 || index + 1 == count {
+        hash.to_string()
+    } else {
+        format!("{hash}#{index}")
+    }
+}
+
+fn zone_present(zone: &str) -> bool {
+    !zone.trim().is_empty()
+}
+
+/// 64 hex digits, optionally `base#<digits>`. Anything else is not a safe batch key.
+fn hash_base(sha: &str) -> Option<&str> {
+    let (base, suffix) = match sha.split_once('#') {
+        Some((base, suffix)) => (base, Some(suffix)),
+        None => (sha, None),
+    };
+    if let Some(suffix) = suffix {
+        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+    }
+    if base.len() == 64 && base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(base)
+    } else {
+        None
+    }
+}
+
+fn same_batch(sha: &str, base: &str) -> bool {
+    sha == base
+        || sha
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.starts_with('#'))
+}
+
+fn choose_latest(rows: &[FightHead]) -> Option<&FightHead> {
+    let newest_id = rows.iter().max_by_key(|row| row.id)?.id;
+    let newest = rows.iter().find(|row| row.id == newest_id)?;
+    if let Some(base) = hash_base(&newest.sha) {
+        let mut batch: Vec<&FightHead> = rows
+            .iter()
+            .filter(|row| same_batch(&row.sha, base))
+            .collect();
+        batch.sort_by_key(|row| row.id);
+        if let Some(named) = batch.iter().rev().find(|row| zone_present(&row.zone)) {
+            return Some(*named);
+        }
+        return batch.last().copied().or(Some(newest));
+    }
+    if zone_present(&newest.zone) {
+        return Some(newest);
+    }
+    Some(
+        rows.iter()
+            .filter(|row| zone_present(&row.zone))
+            .max_by_key(|row| row.id)
+            .unwrap_or(newest),
+    )
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(bytes);
@@ -619,12 +708,9 @@ async fn insert_tx(
         return Ok(Outcome::Duplicate(row.get(0)));
     }
     let mut last = None;
+    let count = fights.len();
     for (index, fight) in fights.iter().enumerate() {
-        let sha: Option<String> = if index + 1 == fights.len() {
-            Some(hash.to_string())
-        } else {
-            None
-        };
+        let sha = fight_sha(hash, index, count);
         let inserted = tx
             .query_one(
                 "INSERT INTO rg_fight (zone, next_raid, seconds, body_sha256) VALUES ($1, $2, $3, $4) RETURNING id",
@@ -647,6 +733,7 @@ async fn insert_tx(
             seconds: fight.seconds,
             duplicate: false,
             players: fight.players.clone(),
+            body_sha256: sha,
         });
     }
     let fight = last.expect("at least one fight");
@@ -670,14 +757,7 @@ async fn insert_row(
             .map(Value::String)
             .collect(),
     );
-    let analysis = Value::Array(
-        player
-            .analysis
-            .iter()
-            .cloned()
-            .map(Value::String)
-            .collect(),
-    );
+    let analysis = Value::Array(player.analysis.iter().cloned().map(Value::String).collect());
     let params: [&(dyn ToSql + Sync); 24] = [
         &fight_id,
         &player.name,
@@ -722,25 +802,40 @@ async fn duplicate_of(client: &Client, hash: &str) -> Result<Outcome, StoreError
 }
 
 async fn pg_latest(client: &Client) -> Result<Option<FightOut>, StoreError> {
-    let row = client
-        .query_opt(
-            "SELECT id, zone, next_raid, seconds FROM rg_fight ORDER BY id DESC LIMIT 1",
+    let rows = client
+        .query(
+            "SELECT id, COALESCE(zone, ''), COALESCE(next_raid, ''), COALESCE(seconds, 0), COALESCE(body_sha256, '') FROM rg_fight",
             &[] as &[&(dyn ToSql + Sync)],
         )
         .await
         .map_err(StoreError::Postgres)?;
-    let Some(row) = row else {
+    let heads: Vec<FightHead> = rows
+        .iter()
+        .map(|row| FightHead {
+            id: row.get(0),
+            zone: row.get(1),
+            next_raid: row.get(2),
+            seconds: row.get(3),
+            sha: row.get(4),
+        })
+        .collect();
+    let Some(chosen) = choose_latest(&heads) else {
         return Ok(None);
     };
-    let id: i64 = row.get(0);
+    let id = chosen.id;
+    let zone = chosen.zone.clone();
+    let next_raid = chosen.next_raid.clone();
+    let seconds = chosen.seconds;
+    let sha = chosen.sha.clone();
     let players = load_fight_rows(client, id).await?;
     Ok(Some(FightOut {
         id,
-        zone: row.get::<_, Option<String>>(1).unwrap_or_default(),
-        next_raid: row.get::<_, Option<String>>(2).unwrap_or_default(),
-        seconds: row.get::<_, Option<f64>>(3).unwrap_or(0.0),
+        zone,
+        next_raid,
+        seconds,
         duplicate: false,
         players,
+        body_sha256: sha,
     }))
 }
 
@@ -948,7 +1043,7 @@ mod tests {
             "No fight has been sent yet. Zone in with the group and the log will arrive after combat stops."
         ));
         assert!(html.contains("RaidGate"));
-        assert!(html.contains("WoW Forever · 1.0"));
+        assert!(html.contains("WoW Forever · 1.1"));
 
         let script = send(app, get("/app.js")).await;
         assert_eq!(script.status(), StatusCode::OK);
@@ -958,6 +1053,103 @@ mod tests {
         let script = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(script.contains("/api/v1/fights/latest"));
         assert!(script.contains("/api/v1/players"));
+        assert!(script.contains("not a raid"));
+    }
+
+    fn digest(byte: u8) -> String {
+        format!("{byte:02x}").repeat(32)
+    }
+
+    fn head(id: i64, zone: &str, sha: &str) -> FightHead {
+        FightHead {
+            id,
+            zone: zone.to_string(),
+            next_raid: "deeps".to_string(),
+            seconds: 1.0,
+            sha: sha.to_string(),
+        }
+    }
+
+    #[test]
+    fn latest_choice_uses_the_batch_hash_prefix() {
+        let raid = digest(1);
+        let other = digest(2);
+
+        let trailing = vec![
+            head(1, "Molten Core", &other),
+            head(2, "Barrow Deeps", &format!("{raid}#0")),
+            head(3, "", &raid),
+        ];
+        assert_eq!(choose_latest(&trailing).unwrap().id, 2);
+        assert_eq!(choose_latest(&trailing).unwrap().zone, "Barrow Deeps");
+
+        let named_newer = vec![
+            head(1, "", &format!("{raid}#0")),
+            head(2, "Barrow Deeps", &format!("{raid}#1")),
+            head(3, "  ", &raid),
+        ];
+        assert_eq!(choose_latest(&named_newer).unwrap().id, 2);
+
+        let all_empty = vec![head(1, "", &format!("{raid}#0")), head(2, "   ", &raid)];
+        assert_eq!(choose_latest(&all_empty).unwrap().id, 2);
+
+        let separate_world = vec![head(1, "Barrow Deeps", &raid), head(2, "", &other)];
+        assert_eq!(choose_latest(&separate_world).unwrap().id, 2);
+
+        let unsafe_hash = vec![head(1, "Barrow Deeps", "not-a-digest"), head(2, "", "")];
+        assert_eq!(choose_latest(&unsafe_hash).unwrap().id, 1);
+    }
+
+    #[tokio::test]
+    async fn latest_skips_empty_zone_scrap_in_the_same_batch() {
+        let app = test_app();
+        let body = r#"{"next_raid":"deeps","fights":[{"zone":"Barrow Deeps","seconds":20,"players":[{"name":"Alden","realm":"Doomhowl","damage":2000,"healing":100,"overheal":5,"damage_taken":50,"deaths":1,"spells":[]}]},{"zone":"","seconds":4,"players":[{"name":"Storm","realm":"Doomhowl","damage":50,"healing":0,"overheal":0,"damage_taken":0,"deaths":0,"spells":[]}]}],"gear":[]}"#;
+        let posted = send(app.clone(), post_summary(Some("secret"), body)).await;
+        assert_eq!(posted.status(), StatusCode::OK);
+        let posted = body_json(posted).await;
+        assert_eq!(posted["zone"], "");
+
+        let latest = send(app.clone(), get("/api/v1/fights/latest")).await;
+        assert_eq!(latest.status(), StatusCode::OK);
+        let latest = body_json(latest).await;
+        assert_eq!(latest["zone"], "Barrow Deeps");
+        assert_eq!(latest["players"][0]["name"], "Alden");
+        assert_ne!(latest["id"], posted["id"]);
+
+        let again = send(app.clone(), post_summary(Some("secret"), body)).await;
+        assert_eq!(again.status(), StatusCode::OK);
+        let again = body_json(again).await;
+        assert_eq!(again["duplicate"], true);
+        let latest = body_json(send(app, get("/api/v1/fights/latest")).await).await;
+        assert_eq!(latest["zone"], "Barrow Deeps");
+        assert_eq!(latest["players"][0]["name"], "Alden");
+
+        let older_scrap = test_app();
+        let body = r#"{"next_raid":"deeps","fights":[{"zone":"","seconds":4,"players":[{"name":"Storm","realm":"Doomhowl","damage":50,"healing":0,"overheal":0,"damage_taken":0,"deaths":0,"spells":[]}]},{"zone":"Molten Core","seconds":20,"players":[{"name":"Alden","realm":"Doomhowl","damage":2000,"healing":0,"overheal":0,"damage_taken":0,"deaths":0,"spells":[]}]}],"gear":[]}"#;
+        let posted = send(older_scrap.clone(), post_summary(Some("secret"), body)).await;
+        assert_eq!(posted.status(), StatusCode::OK);
+        let latest = body_json(send(older_scrap, get("/api/v1/fights/latest")).await).await;
+        assert_eq!(latest["zone"], "Molten Core");
+        assert_eq!(latest["players"][0]["name"], "Alden");
+
+        let world_only = test_app();
+        let raid = r#"{"next_raid":"deeps","fights":[{"zone":"Barrow Deeps","seconds":20,"players":[{"name":"Alden","realm":"Doomhowl","damage":2000,"healing":0,"overheal":0,"damage_taken":0,"deaths":0,"spells":[]}]}],"gear":[]}"#;
+        let world = r#"{"next_raid":"deeps","fights":[{"zone":"","seconds":3,"players":[{"name":"Older","realm":"Doomhowl","damage":10,"healing":0,"overheal":0,"damage_taken":0,"deaths":0,"spells":[]}]},{"zone":" ","seconds":4,"players":[{"name":"Newer","realm":"Doomhowl","damage":10,"healing":0,"overheal":0,"damage_taken":0,"deaths":0,"spells":[]}]}],"gear":[]}"#;
+        assert_eq!(
+            send(world_only.clone(), post_summary(Some("secret"), raid))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(world_only.clone(), post_summary(Some("secret"), world))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let latest = body_json(send(world_only, get("/api/v1/fights/latest")).await).await;
+        assert_eq!(latest["players"][0]["name"], "Newer");
+        assert!(latest["zone"].as_str().unwrap_or("x").trim().is_empty());
     }
 
     #[tokio::test]

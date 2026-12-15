@@ -140,6 +140,7 @@
 
   function inviteInfo(value) {
     var raw = asLabel(value).toLowerCase();
+    if (raw === "skip") return { text: "not a raid", cls: "pill-other" };
     if (raw === "yes" || raw === "backup" || raw === "no") return { text: raw, cls: "pill-" + raw };
     if (!raw) return { text: "\u2014", cls: "pill-other" };
     return { text: raw, cls: "pill-other" };

@@ -150,7 +150,7 @@ impl Watcher {
             self.fights.extend(extra);
             self.flushed = true;
         }
-        if !self.fights.iter().any(|fight| !fight.players.is_empty()) {
+        if !self.fights.iter().any(post_fight) {
             return 0;
         }
         self.upload()
@@ -198,8 +198,7 @@ impl Watcher {
 
     fn upload(&mut self) -> i32 {
         let (next_raid, gear) = load_gear(&self.root);
-        // One summary holds every fight that has players. Empty ones are trash
-        // between pulls; the server stores each fight in the list.
+        // Named fights and world fights with two damagers go out in one summary.
         let summary = Summary {
             next_raid,
             fights: fights_with_players(&self.fights),
@@ -373,9 +372,24 @@ fn consider(best: &mut Option<(SystemTime, PathBuf)>, mtime: SystemTime, path: P
 fn fights_with_players(fights: &[Fight]) -> Vec<Fight> {
     fights
         .iter()
-        .filter(|fight| !fight.players.is_empty())
+        .filter(|fight| post_fight(fight))
         .cloned()
         .collect()
+}
+
+/// Drop a fight with an empty zone and fewer than two players who dealt damage.
+/// A named fight stays when it has a player. A world fight stays at two damagers.
+fn post_fight(fight: &Fight) -> bool {
+    if fight.zone.is_empty() {
+        fight
+            .players
+            .iter()
+            .filter(|player| player.damage > 0)
+            .count()
+            >= 2
+    } else {
+        !fight.players.is_empty()
+    }
 }
 
 fn load_gear(root: &Path) -> (String, Vec<Gear>) {
@@ -403,15 +417,9 @@ fn saved_state(text: &str) -> (String, Vec<Gear>) {
         .filter(|item| !item.is_empty())
         .unwrap_or("deeps")
         .to_string();
-    let home_realm = value
-        .get("realm")
-        .and_then(|item| item.as_str())
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .unwrap_or("");
     let mut gear = Vec::new();
     if let Some(players) = value.get("players") {
-        collect_players(players, home_realm, &mut gear);
+        collect_players(players, &mut gear);
     }
     gear.sort_by(|left, right| {
         left.name
@@ -422,10 +430,10 @@ fn saved_state(text: &str) -> (String, Vec<Gear>) {
     (next_raid, gear)
 }
 
-fn collect_players(players: &serde_json::Value, home_realm: &str, gear: &mut Vec<Gear>) {
+fn collect_players(players: &serde_json::Value, gear: &mut Vec<Gear>) {
     if let Some(map) = players.as_object() {
         for (key, player) in map {
-            if let Some(row) = gear_from_player(key, player, home_realm) {
+            if let Some(row) = gear_from_player(key, player) {
                 gear.push(row);
             }
         }
@@ -437,14 +445,14 @@ fn collect_players(players: &serde_json::Value, home_realm: &str, gear: &mut Vec
                 .get("name")
                 .and_then(|item| item.as_str())
                 .unwrap_or("");
-            if let Some(row) = gear_from_player(key, player, home_realm) {
+            if let Some(row) = gear_from_player(key, player) {
                 gear.push(row);
             }
         }
     }
 }
 
-fn gear_from_player(key: &str, player: &serde_json::Value, home_realm: &str) -> Option<Gear> {
+fn gear_from_player(key: &str, player: &serde_json::Value) -> Option<Gear> {
     let obj = player.as_object()?;
     let named = obj
         .get("name")
@@ -452,7 +460,7 @@ fn gear_from_player(key: &str, player: &serde_json::Value, home_realm: &str) -> 
         .map(str::trim)
         .filter(|item| !item.is_empty());
     let realm_field = obj.get("realm").and_then(|item| item.as_str());
-    let (name, realm) = player_identity(key, named, realm_field, home_realm)?;
+    let (name, realm) = player_identity(key, named, realm_field)?;
     let class_name = obj
         .get("class")
         .and_then(|item| item.as_str())
@@ -486,39 +494,13 @@ fn gear_from_player(key: &str, player: &serde_json::Value, home_realm: &str) -> 
     })
 }
 
-/// Name and realm as the combat log spells them.
-///
-/// Players are keyed by name and each object has name, realm, class, and items.
-/// A hyphenated character name is kept whole. A realm is taken from the JSON,
-/// not invented by cutting the name at the first hyphen. The addon used to do
-/// that, so `Van-Gogh` was stored as name `Van` and realm `Gogh`. When the
-/// account realm is one the log actually separates, that pair is joined back.
-fn player_identity(
-    key: &str,
-    name: Option<&str>,
-    realm: Option<&str>,
-    home_realm: &str,
-) -> Option<(String, String)> {
+/// JSON name and realm, with no rewrite. Van on Gogh stays Van on Gogh.
+fn player_identity(key: &str, name: Option<&str>, realm: Option<&str>) -> Option<(String, String)> {
     let name = name.unwrap_or(key).trim();
     if name.is_empty() {
         return None;
     }
-    let realm = realm.unwrap_or("").trim();
-    let home_realm = home_realm.trim();
-    if !name.contains('-')
-        && !realm.is_empty()
-        && key == format!("{name}-{realm}")
-        && !is_known_realm(realm)
-        && is_known_realm(home_realm)
-    {
-        return Some((key.to_string(), home_realm.to_string()));
-    }
-    Some((name.to_string(), realm.to_string()))
-}
-
-/// Realms the combat log splits off. `Gogh` is not one of them.
-fn is_known_realm(realm: &str) -> bool {
-    matches!(realm, "Vashai" | "Silverhand" | "Shadowbane" | "Comrade")
+    Some((name.to_string(), realm.unwrap_or("").trim().to_string()))
 }
 
 fn json_u32(value: &serde_json::Value) -> Option<u32> {
@@ -897,28 +879,36 @@ RAIDGATE_DB = {
         );
         assert!(gear.iter().all(|row| row.name != "Van"));
 
-        // Older saved variables split the key: name Van, realm Gogh.
+        // The last hyphen piece is the realm. Van on Gogh is not joined.
         let split = r#"
 ["json"] = "{\"realm\":\"Vashai\",\"players\":{\"Van-Gogh\":{\"name\":\"Van\",\"realm\":\"Gogh\",\"class\":\"WARRIOR\",\"items\":[{\"slot\":2,\"ilvl\":63,\"quality\":3,\"equipLoc\":\"INVTYPE_NECK\"}]},\"Señor-Comrade\":{\"name\":\"Señor\",\"realm\":\"Comrade\",\"class\":\"WARLOCK\",\"items\":[]}}}"
 "#;
         let (next_raid, gear) = saved_state(split);
         assert_eq!(next_raid, "deeps");
-        let van = gear.iter().find(|row| row.name == "Van-Gogh").unwrap();
-        assert_eq!(van.realm, "Vashai");
+        let van = gear.iter().find(|row| row.name == "Van").unwrap();
+        assert_eq!(van.realm, "Gogh");
+        assert_ne!(van.realm, "Vashai");
+        assert_eq!(van.class_name, "WARRIOR");
         assert_eq!(van.items[0].equip_loc, "INVTYPE_NECK");
-        assert!(gear.iter().all(|row| row.name != "Van"));
+        assert!(gear.iter().all(|row| row.name != "Van-Gogh"));
         let senor = gear.iter().find(|row| row.name == "Señor").unwrap();
         assert_eq!(senor.realm, "Comrade");
         assert_eq!(senor.class_name, "WARLOCK");
     }
 
+    fn with_damage(name: &str, realm: &str, damage: u64) -> raidgate_model::Combatant {
+        let mut player = raidgate_model::Combatant::new(name, realm);
+        player.damage = damage;
+        player
+    }
+
     #[test]
-    fn summary_keeps_every_fight_that_has_players() {
+    fn summary_drops_a_thin_world_fight() {
         let fights = vec![
             Fight {
                 zone: "Magmadar".to_string(),
                 seconds: 10.0,
-                players: vec![raidgate_model::Combatant::new("Van-Gogh", "")],
+                players: vec![raidgate_model::Combatant::new("Van", "Gogh")],
             },
             Fight {
                 zone: String::new(),
@@ -926,17 +916,47 @@ RAIDGATE_DB = {
                 players: Vec::new(),
             },
             Fight {
+                zone: String::new(),
+                seconds: 2.0,
+                players: vec![with_damage("Solo", "Gogh", 9)],
+            },
+            Fight {
+                zone: String::new(),
+                seconds: 3.0,
+                players: vec![
+                    with_damage("Van", "Gogh", 9),
+                    raidgate_model::Combatant::new("Healer", "Gogh"),
+                ],
+            },
+            Fight {
+                zone: String::new(),
+                seconds: 6.0,
+                players: vec![
+                    with_damage("Van", "Gogh", 9),
+                    with_damage("Aludra", "Vashai", 4),
+                ],
+            },
+            Fight {
                 zone: "Gehennas".to_string(),
                 seconds: 5.0,
                 players: vec![raidgate_model::Combatant::new("Aludra", "Vashai")],
             },
+            Fight {
+                zone: "Ragnaros".to_string(),
+                seconds: 1.0,
+                players: Vec::new(),
+            },
         ];
         let kept = fights_with_players(&fights);
-        assert_eq!(kept.len(), 2);
+        assert_eq!(kept.len(), 3);
         assert_eq!(kept[0].zone, "Magmadar");
-        assert_eq!(kept[0].players[0].name, "Van-Gogh");
-        assert_eq!(kept[1].zone, "Gehennas");
-        assert_eq!(kept[1].players[0].name, "Aludra");
+        assert_eq!(kept[0].players[0].name, "Van");
+        assert_eq!(kept[0].players[0].realm, "Gogh");
+        assert_eq!(kept[1].zone, "");
+        assert_eq!(kept[1].players.len(), 2);
+        assert!(kept[1].players.iter().all(|player| player.damage > 0));
+        assert_eq!(kept[2].zone, "Gehennas");
+        assert_eq!(kept[2].players[0].name, "Aludra");
         assert!(fights_with_players(&[]).is_empty());
     }
 }

@@ -243,6 +243,7 @@ tbody tr[aria-selected="true"] td:first-child { box-shadow: inset 3px 0 0 #e0c48
   font-size: 12px;
   letter-spacing: 0.04em;
   text-transform: lowercase;
+  white-space: nowrap;
   background: #14120e;
 }
 

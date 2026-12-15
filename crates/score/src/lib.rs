@@ -129,6 +129,7 @@ pub fn gear_tier(score: Option<u32>) -> &'static str {
 }
 
 /// Score every combatant for `next_raid`. An unknown raid is Barrow Deeps.
+/// An empty zone is not a raid: the invite is `skip`, never yes, backup, or no.
 pub fn rate(fight: &Fight, gear: &[Gear], next_raid: &str) -> Vec<Rated> {
     let roles = assign_roles(&fight.players);
     let seconds = if fight.seconds.is_finite() && fight.seconds >= 1.0 {
@@ -201,6 +202,7 @@ pub fn rate(fight: &Fight, gear: &[Gear], next_raid: &str) -> Vec<Rated> {
                 player.deaths,
                 raid,
                 inspected,
+                world,
             );
             let analysis = write_analysis(
                 player,
@@ -215,6 +217,7 @@ pub fn rate(fight: &Fight, gear: &[Gear], next_raid: &str) -> Vec<Rated> {
                 raid.name,
                 &fight.players,
                 inspected,
+                world,
             );
             Rated {
                 name: player.name.clone(),
@@ -258,6 +261,7 @@ fn write_analysis(
     raid_name: &str,
     roster: &[Combatant],
     inspected: Option<usize>,
+    world: bool,
 ) -> Vec<String> {
     let role_word = match role {
         "healer" => "healer",
@@ -358,7 +362,12 @@ fn write_analysis(
         }
     }
 
-    lines.push(format!("Invite for {raid_name} is {invite}."));
+    if world {
+        // A world scrape is not an invite to the next named raid.
+        lines.push("It is not a raid pull.".to_string());
+    } else {
+        lines.push(format!("Invite for {raid_name} is {invite}."));
+    }
     lines.push(next_step(
         role,
         gear_score,
@@ -743,6 +752,7 @@ fn metric_name(role: &str) -> &'static str {
 /// Backup is exactly one miss: one letter total, or deaths at most two over the cap.
 /// Missing gear is a backup when the role letter is at least C and deaths are inside the cap.
 /// Fewer than 12 inspected slots is never a yes. A passing role letter is backup.
+/// `world` means the fight zone was empty. That is not a raid, so the invite is skip.
 fn invite_for(
     gear_score: Option<u32>,
     gear_letter: &str,
@@ -751,7 +761,14 @@ fn invite_for(
     deaths: u32,
     raid: &'static RaidSpec,
     inspected: Option<usize>,
+    world: bool,
 ) -> (&'static str, Vec<String>) {
+    if world {
+        return (
+            "skip",
+            vec!["This was not inside a raid. No invite.".to_string()],
+        );
+    }
     let cap = death_cap(raid, role);
     let floor = role_floor(raid, role);
     let partial = inspected.is_some_and(|count| count < 12);
@@ -1572,5 +1589,40 @@ mod tests {
         assert!(!dry_text.contains("100% of healing was overheal"));
         assert!(dry_text.contains("Gear score 916 is A."));
         assert!(!dry_text.to_ascii_lowercase().contains("incomplete"));
+    }
+
+    #[test]
+    fn empty_zone_skips_invite_named_zone_can_still_be_yes() {
+        let mut healer = player("Priest");
+        healer.healing = 8_000;
+        healer.damage = 200;
+        let rows = vec![gear("Priest", "Priest", full_epic_set())];
+
+        let mut world = fight(60.0, vec![healer.clone()]);
+        world.zone.clear();
+        let world = &rate(&world, &rows, "deeps")[0];
+        assert_eq!(world.role, "healer");
+        assert_eq!(world.gear_score, Some(916));
+        assert_eq!(world.invite, "skip");
+        assert_ne!(world.invite, "yes");
+        assert_ne!(world.invite, "backup");
+        assert_ne!(world.invite, "no");
+        assert_eq!(world.reasons[0], "This was not inside a raid. No invite.");
+        let text = world.analysis.join("\n");
+        assert!(
+            text.to_ascii_lowercase().contains("not a raid pull"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Barrow Deeps"),
+            "world analysis must not invite to Barrow Deeps: {text}"
+        );
+        assert!(!text.to_ascii_lowercase().contains("invited to"));
+
+        let mut named = fight(60.0, vec![healer]);
+        named.zone = "Barrow Deeps".to_string();
+        let named = &rate(&named, &rows, "deeps")[0];
+        assert_eq!(named.role, "healer");
+        assert_eq!(named.invite, "yes");
     }
 }
