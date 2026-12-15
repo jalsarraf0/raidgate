@@ -1,0 +1,21 @@
+# Postgres only, for the second host. The volume lives in that host's Docker
+# data-root. Publish on localhost and Tailscale, not on the public internet.
+
+name: raidgate
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: raidgate
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: raidgate
+    volumes:
+      - raidgate-pg:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5436:5432"
+      - "${TS_BIND}:5436:5432"
+    restart: unless-stopped
+
+volumes:
+  raidgate-pg:

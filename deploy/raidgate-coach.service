@@ -1,0 +1,15 @@
+[Unit]
+Description=RaidGate Grok coach
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jalsarraf/git/raidgate
+EnvironmentFile=/mnt/nvmer0/services/raidgate/host.env
+Environment=PYTHONPATH=/home/jalsarraf/git/raidgate
+ExecStart=/mnt/nvmer0/services/raidgate/venv/bin/python /home/jalsarraf/git/raidgate/coach/worker.py
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

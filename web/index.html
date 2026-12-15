@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RaidGate</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="page">
+    <header class="mast panel">
+      <div class="clip" aria-hidden="true"><span></span><span></span></div>
+      <h1>RaidGate</h1>
+      <p id="raid-meta" class="meta"></p>
+      <p id="raid-sub" class="submeta"></p>
+    </header>
+
+    <section class="panel token-panel" id="token-panel">
+      <form id="token-form" class="token-form" autocomplete="off">
+        <label for="token-input">Token</label>
+        <input id="token-input" type="password" name="raidgate-token" autocomplete="off" spellcheck="false" placeholder="Paste token">
+        <button type="submit">Save</button>
+        <p class="hint">Saved in this browser. Sent only to this site.</p>
+      </form>
+      <p id="token-saved" class="token-saved" hidden>
+        <span>Token saved on this browser.</span>
+        <button type="button" id="token-replace">Replace token</button>
+      </p>
+    </section>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+
+    <nav class="filters" aria-label="Role filter">
+      <span class="filter-label">Show</span>
+      <button type="button" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" data-filter="dps" aria-pressed="false">Damage</button>
+      <button type="button" data-filter="healer" aria-pressed="false">Healers</button>
+      <button type="button" data-filter="tank" aria-pressed="false">Tanks</button>
+    </nav>
+
+    <section aria-labelledby="raid-heading">
+      <h2 id="raid-heading">Latest raid</h2>
+      <div class="board" id="raid-board">
+        <div class="table-wrap" id="raid-wrap">
+          <table>
+            <colgroup>
+              <col class="c-name">
+              <col class="c-role">
+              <col class="c-gear">
+              <col class="c-tier">
+              <col class="c-num">
+              <col class="c-tier">
+              <col class="c-num">
+              <col class="c-tier">
+              <col class="c-num">
+              <col class="c-tier">
+              <col class="c-deaths">
+              <col class="c-invite">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Role</th>
+                <th class="num">Gear</th>
+                <th class="tier">Gear tier</th>
+                <th class="num">Damage</th>
+                <th class="tier">DPS tier</th>
+                <th class="num">Healing</th>
+                <th class="tier">Heal tier</th>
+                <th class="num">Tank</th>
+                <th class="tier">Tank tier</th>
+                <th class="num">Deaths</th>
+                <th class="invite">Invite</th>
+              </tr>
+            </thead>
+            <tbody id="raid-rows"></tbody>
+          </table>
+        </div>
+        <p id="raid-empty" class="empty" hidden>No raid is in yet. Upload a combat log with raidgate-upload.</p>
+        <aside id="raid-detail" class="detail panel" hidden></aside>
+      </div>
+    </section>
+
+    <section aria-labelledby="people-heading">
+      <h2 id="people-heading">Latest by person</h2>
+      <div class="board" id="people-board">
+        <div class="table-wrap" id="people-wrap">
+          <table>
+            <colgroup>
+              <col class="c-name">
+              <col class="c-role">
+              <col class="c-gear">
+              <col class="c-tier">
+              <col class="c-num">
+              <col class="c-tier">
+              <col class="c-num">
+              <col class="c-tier">
+              <col class="c-num">
+              <col class="c-tier">
+              <col class="c-deaths">
+              <col class="c-invite">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Role</th>
+                <th class="num">Gear</th>
+                <th class="tier">Gear tier</th>
+                <th class="num">Damage</th>
+                <th class="tier">DPS tier</th>
+                <th class="num">Healing</th>
+                <th class="tier">Heal tier</th>
+                <th class="num">Tank</th>
+                <th class="tier">Tank tier</th>
+                <th class="num">Deaths</th>
+                <th class="invite">Invite</th>
+              </tr>
+            </thead>
+            <tbody id="people-rows"></tbody>
+          </table>
+        </div>
+        <p id="people-empty" class="empty" hidden>No one inspected yet.</p>
+        <aside id="people-detail" class="detail panel" hidden></aside>
+      </div>
+    </section>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

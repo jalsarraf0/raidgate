@@ -1,0 +1,33 @@
+# RaidGate on the NVMe array. Data stays under /mnt/nvmer0/services/raidgate.
+# Publish the API on localhost and on this host's Tailscale address only.
+# Host 5432-5435 are already taken, so Postgres is published on 5436.
+
+name: raidgate
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: raidgate
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: raidgate
+    volumes:
+      - /mnt/nvmer0/services/raidgate/data/postgres:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5436:5432"
+      - "${TS_BIND}:5436:5432"
+    restart: unless-stopped
+
+  api:
+    build:
+      context: /mnt/nvmer0/services/raidgate/src
+      dockerfile: server/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://raidgate:${POSTGRES_PASSWORD}@postgres:5432/raidgate
+      RAIDGATE_TOKEN: ${RAIDGATE_TOKEN}
+    ports:
+      - "127.0.0.1:${RAIDGATE_PORT:-8791}:8791"
+      - "${TS_BIND}:${RAIDGATE_PORT:-8791}:8791"
+    depends_on:
+      - postgres
+    restart: unless-stopped

@@ -1,0 +1,567 @@
+"use strict";
+
+(function () {
+  var TOKEN_KEY = "raidgate.token";
+  var ZONES = {
+    mc: "Molten Core",
+    bwl: "Blackwing Lair",
+    aq: "Ahn'Qiraj",
+    naxx: "Naxxramas"
+  };
+
+  var token = readToken();
+  var editing = false;
+  var refused = false;
+  var filter = "all";
+  var report = null;
+  var people = [];
+  var raidOutcome = null;
+  var peopleOutcome = null;
+  var pick = { raid: null, people: null };
+  var loadGen = 0;
+  var wideQuery = window.matchMedia("(min-width: 1600px)");
+  var narrowQuery = window.matchMedia("(max-width: 760px)");
+
+  var form = document.getElementById("token-form");
+  var input = document.getElementById("token-input");
+  var saved = document.getElementById("token-saved");
+  var statusEl = document.getElementById("status");
+  var metaEl = document.getElementById("raid-meta");
+  var subEl = document.getElementById("raid-sub");
+  var raidRows = document.getElementById("raid-rows");
+  var peopleRows = document.getElementById("people-rows");
+  var raidWrap = document.getElementById("raid-wrap");
+  var peopleWrap = document.getElementById("people-wrap");
+  var raidEmpty = document.getElementById("raid-empty");
+  var peopleEmpty = document.getElementById("people-empty");
+  var raidBoard = document.getElementById("raid-board");
+  var peopleBoard = document.getElementById("people-board");
+  var raidDetail = document.getElementById("raid-detail");
+  var peopleDetail = document.getElementById("people-detail");
+
+  function readToken() {
+    try {
+      return localStorage.getItem(TOKEN_KEY) || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function writeToken(value) {
+    try {
+      localStorage.setItem(TOKEN_KEY, value);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function zoneName(code) {
+    var raw = asLabel(code);
+    if (!raw) return "";
+    return ZONES[raw.toLowerCase()] || raw;
+  }
+
+  function asLabel(value) {
+    if (value == null) return "";
+    if (typeof value === "string" || typeof value === "number") return String(value).trim();
+    return "";
+  }
+
+  function titleCase(value) {
+    return asLabel(value).replace(/\b\w/g, function (ch) { return ch.toUpperCase(); });
+  }
+
+  function fmt(value) {
+    if (value == null || value === "") return "\u2014";
+    var num = typeof value === "number" ? value : Number(value);
+    if (typeof value === "string" && value.trim() === "") return "\u2014";
+    if (!Number.isFinite(num)) return String(value);
+    return new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(num);
+  }
+
+  function fmtInt(value) {
+    if (value == null || value === "") return "\u2014";
+    var num = Number(value);
+    if (!Number.isFinite(num)) return String(value);
+    return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(num);
+  }
+
+  function fmtTime(value) {
+    if (value == null || value === "") return "";
+    var date;
+    if (typeof value === "number") date = new Date(value < 1e12 ? value * 1000 : value);
+    else date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit"
+    }).format(date);
+  }
+
+  function roleLabel(role) {
+    var key = asLabel(role).toLowerCase();
+    if (key === "dps") return "Damage";
+    if (key === "healer") return "Healer";
+    if (key === "tank") return "Tank";
+    return asLabel(role) || "\u2014";
+  }
+
+  function roleMatch(player) {
+    if (filter === "all") return true;
+    return asLabel(player.role).toLowerCase() === filter;
+  }
+
+  function tierInfo(tier) {
+    var raw = asLabel(tier);
+    var compact = raw.toUpperCase().replace(/\s+/g, "");
+    var cls = "";
+    if (compact === "S+") cls = "tier-sp";
+    else if (compact === "F") cls = "tier-f";
+    else if (compact === "D") cls = "tier-d";
+    else if (compact === "C") cls = "tier-c";
+    else if (compact === "B") cls = "tier-b";
+    else if (compact === "A") cls = "tier-a";
+    else if (compact === "S") cls = "tier-s";
+    return { text: raw || "\u2014", cls: cls };
+  }
+
+  function inviteInfo(value) {
+    var raw = asLabel(value).toLowerCase();
+    if (raw === "yes" || raw === "backup" || raw === "no") return { text: raw, cls: "pill-" + raw };
+    if (!raw) return { text: "\u2014", cls: "pill-other" };
+    return { text: raw, cls: "pill-other" };
+  }
+
+  function keyOf(player, index) {
+    return String(index) + "\t" + (player.name || "") + "\t" + (player.realm || "");
+  }
+
+  function visible(list) {
+    var out = [];
+    list.forEach(function (player, index) {
+      if (roleMatch(player)) out.push({ player: player, key: keyOf(player, index) });
+    });
+    return out;
+  }
+
+  function subline(player, withRaid) {
+    var bits = [];
+    if (player.class) bits.push(titleCase(player.class));
+    if (player.realm) bits.push(asLabel(player.realm));
+    if (withRaid && player.zone) bits.push(zoneName(player.zone));
+    if (withRaid && player.receivedAt) bits.push(fmtTime(player.receivedAt));
+    return bits.join(" \u00b7 ");
+  }
+
+  function setStatus(lines, bad) {
+    statusEl.textContent = lines.filter(Boolean).join("\n");
+    statusEl.classList.toggle("bad", !!bad && lines.some(Boolean));
+  }
+
+  function syncTokenUI() {
+    var showForm = !token || editing || refused;
+    form.hidden = !showForm;
+    saved.hidden = !token || showForm;
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function invitePill(value) {
+    var info = inviteInfo(value);
+    return el("span", "pill " + info.cls, info.text);
+  }
+
+  function textItem(item) {
+    if (item == null) return "";
+    if (typeof item === "string") return item;
+    if (typeof item === "number" || typeof item === "boolean") return String(item);
+    try { return JSON.stringify(item); } catch (e) { return ""; }
+  }
+
+  function addList(parent, heading, items) {
+    parent.appendChild(el("h3", "", heading));
+    var clean = (items || []).map(textItem).filter(function (item) { return item !== ""; });
+    if (!clean.length) {
+      parent.appendChild(el("p", "muted", "None."));
+      return;
+    }
+    var ul = document.createElement("ul");
+    clean.forEach(function (item) {
+      ul.appendChild(el("li", "", item));
+    });
+    parent.appendChild(ul);
+  }
+
+  function fillDetail(aside, player) {
+    aside.replaceChildren();
+    if (!player) {
+      aside.hidden = true;
+      return;
+    }
+    aside.hidden = false;
+    var head = el("div", "detail-head");
+    head.appendChild(el("h3", "", player.name || "\u2014"));
+    head.appendChild(invitePill(player.invite));
+    aside.appendChild(head);
+
+    var sub = subline(player, true);
+    if (sub) aside.appendChild(el("p", "muted", sub));
+
+    var scores = el("div", "scores");
+    [
+      ["Damage score", player.dpsScore],
+      ["Healing score", player.healScore],
+      ["Tank score", player.tankScore]
+    ].forEach(function (pair) {
+      var box = document.createElement("div");
+      box.appendChild(el("span", "k", pair[0]));
+      box.appendChild(el("span", "num", fmt(pair[1])));
+      scores.appendChild(box);
+    });
+    aside.appendChild(scores);
+
+    addList(aside, "Rubric", Array.isArray(player.rubricReasons) ? player.rubricReasons : []);
+
+    aside.appendChild(el("h3", "", "Coach"));
+    var coachState = asLabel(player.coachStatus).toLowerCase();
+    if (coachState === "error") {
+      aside.appendChild(el("p", "", "The Grok note did not come back. The rubric above is the invite mark."));
+      return;
+    }
+    if (coachState === "pending" || player.coach == null) {
+      aside.appendChild(el("p", "", "The Grok note is not in yet."));
+      return;
+    }
+    var summary = player.coach.summary == null ? "" : String(player.coach.summary).trim();
+    aside.appendChild(el("p", "summary", summary || "No summary."));
+    addList(aside, "Better", Array.isArray(player.coach.better) ? player.coach.better : []);
+  }
+
+  function addCell(tr, className, text) {
+    tr.appendChild(el("td", className, text));
+  }
+
+  function drawRows(tbody, list, withRaid, selectedKey) {
+    var rows = visible(list);
+    tbody.replaceChildren();
+    if (!rows.length) {
+      var empty = document.createElement("tr");
+      var note = el("td", "muted", "Nobody in this view.");
+      note.colSpan = 12;
+      empty.appendChild(note);
+      tbody.appendChild(empty);
+      return;
+    }
+    rows.forEach(function (row) {
+      var player = row.player;
+      var tr = document.createElement("tr");
+      tr.dataset.key = row.key;
+      tr.tabIndex = 0;
+      if (row.key === selectedKey) tr.setAttribute("aria-selected", "true");
+      var name = el("td", "name");
+      name.appendChild(el("span", "who", player.name || "\u2014"));
+      var under = subline(player, withRaid);
+      if (under) name.appendChild(el("span", "sub", under));
+      tr.appendChild(name);
+      addCell(tr, "role", roleLabel(player.role));
+      addCell(tr, "num", fmt(player.gearScore));
+      var gearTier = tierInfo(player.gearTier);
+      addCell(tr, "tier " + gearTier.cls, gearTier.text);
+      addCell(tr, "num", fmt(player.dps));
+      var dpsTier = tierInfo(player.dpsTier);
+      addCell(tr, "tier " + dpsTier.cls, dpsTier.text);
+      addCell(tr, "num", fmt(player.hps));
+      var healTier = tierInfo(player.healTier);
+      addCell(tr, "tier " + healTier.cls, healTier.text);
+      addCell(tr, "num", fmt(player.dtps));
+      var tankTier = tierInfo(player.tankTier);
+      addCell(tr, "tier " + tankTier.cls, tankTier.text);
+      addCell(tr, "num", fmtInt(player.deaths));
+      var inviteCell = el("td", "invite-cell");
+      inviteCell.appendChild(invitePill(player.invite));
+      tr.appendChild(inviteCell);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function layoutMode() {
+    if (wideQuery.matches) return "beside";
+    if (narrowQuery.matches) return "stack";
+    return "under";
+  }
+
+  function mountDetail(board, tbody, aside, key) {
+    var old = tbody.querySelector(".detail-row");
+    if (old) old.remove();
+    if (!key || aside.hidden) {
+      board.classList.remove("has-side");
+      board.appendChild(aside);
+      return;
+    }
+    var mode = layoutMode();
+    if (mode === "beside") {
+      board.appendChild(aside);
+      board.classList.add("has-side");
+      return;
+    }
+    board.classList.remove("has-side");
+    if (mode === "stack") {
+      board.appendChild(aside);
+      return;
+    }
+    var row = tbody.querySelector('tr[data-key="' + CSS.escape(key) + '"]');
+    if (!row) {
+      board.appendChild(aside);
+      return;
+    }
+    var holder = document.createElement("tr");
+    holder.className = "detail-row";
+    var cell = document.createElement("td");
+    cell.colSpan = 12;
+    cell.appendChild(aside);
+    holder.appendChild(cell);
+    row.after(holder);
+  }
+
+  function findPlayer(list, key) {
+    if (!key) return null;
+    for (var i = 0; i < list.length; i++) {
+      if (keyOf(list[i], i) === key && roleMatch(list[i])) return list[i];
+    }
+    return null;
+  }
+
+  function restoreFocus(tbody, key) {
+    if (!tbody || !key) return;
+    var again = tbody.querySelector('tr[data-key="' + CSS.escape(key) + '"]');
+    if (again) again.focus();
+  }
+
+  function focusedRow() {
+    var active = document.activeElement;
+    if (!active || !active.dataset || !active.dataset.key) return null;
+    if (raidRows.contains(active)) return { which: "raid", key: active.dataset.key };
+    if (peopleRows.contains(active)) return { which: "people", key: active.dataset.key };
+    return null;
+  }
+
+  function renderHeader() {
+    if (!report) {
+      metaEl.textContent = "";
+      subEl.textContent = "";
+      return;
+    }
+    var parts = [];
+    var zone = zoneName(report.zone);
+    var realm = asLabel(report.realm);
+    var next = zoneName(report.nextRaid);
+    if (zone) parts.push(zone);
+    if (realm) parts.push(realm);
+    if (next) parts.push("Next " + next);
+    metaEl.textContent = parts.join(" \u00b7 ");
+    var sub = [];
+    var when = fmtTime(report.receivedAt);
+    if (when) sub.push("Received " + when);
+    if (report.duplicate) sub.push("Duplicate upload.");
+    subEl.textContent = sub.join(" \u00b7 ");
+  }
+
+  function sectionVisibility(outcome, list) {
+    if (!token) return "off";
+    if (!outcome || outcome.kind === "refused" || outcome.kind === "http" || outcome.kind === "badjson" || outcome.kind === "network") {
+      return "off";
+    }
+    if (outcome.kind === "missing" || !list.length) return "empty";
+    return "table";
+  }
+
+  function render() {
+    renderHeader();
+    var raidList = report && Array.isArray(report.players) ? report.players : [];
+    var raidMode = sectionVisibility(raidOutcome, raidList);
+    var peopleMode = sectionVisibility(peopleOutcome, people);
+    var raidPlayer = findPlayer(raidList, pick.raid);
+    var person = findPlayer(people, pick.people);
+    if (!raidPlayer) pick.raid = null;
+    if (!person) pick.people = null;
+
+    raidWrap.hidden = raidMode !== "table";
+    raidEmpty.hidden = raidMode !== "empty";
+    peopleWrap.hidden = peopleMode !== "table";
+    peopleEmpty.hidden = peopleMode !== "empty";
+
+    var held = focusedRow();
+    if (raidMode === "table") {
+      drawRows(raidRows, raidList, false, pick.raid);
+      fillDetail(raidDetail, raidPlayer);
+      mountDetail(raidBoard, raidRows, raidDetail, pick.raid);
+    } else {
+      raidRows.replaceChildren();
+      fillDetail(raidDetail, null);
+      mountDetail(raidBoard, raidRows, raidDetail, null);
+    }
+    if (peopleMode === "table") {
+      drawRows(peopleRows, people, true, pick.people);
+      fillDetail(peopleDetail, person);
+      mountDetail(peopleBoard, peopleRows, peopleDetail, pick.people);
+    } else {
+      peopleRows.replaceChildren();
+      fillDetail(peopleDetail, null);
+      mountDetail(peopleBoard, peopleRows, peopleDetail, null);
+    }
+    if (held && held.which === "raid") restoreFocus(raidRows, held.key);
+    if (held && held.which === "people") restoreFocus(peopleRows, held.key);
+  }
+
+  function errorLine(label, outcome) {
+    if (!outcome) return "";
+    if (outcome.kind === "http") return label + ": HTTP " + outcome.status + ".";
+    if (outcome.kind === "badjson") return label + ": HTTP " + outcome.status + " was not JSON.";
+    if (outcome.kind === "network") return label + " request failed.";
+    return "";
+  }
+
+  function renderStatus() {
+    if (refused) {
+      setStatus(["The token was refused. HTTP 401."], true);
+      return;
+    }
+    var lines = [errorLine("Latest report", raidOutcome), errorLine("Player list", peopleOutcome)].filter(Boolean);
+    setStatus(lines, lines.length > 0);
+  }
+
+  async function fetchOne(url) {
+    try {
+      var res = await fetch(url, {
+        method: "GET",
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          Authorization: "Bearer " + token
+        }
+      });
+      if (res.status === 401) return { kind: "refused", status: 401 };
+      if (res.status === 404) return { kind: "missing", status: 404 };
+      if (!res.ok) return { kind: "http", status: res.status };
+      var text = await res.text();
+      if (!text.trim()) return { kind: "ok", data: null, status: res.status };
+      try {
+        return { kind: "ok", data: JSON.parse(text), status: res.status };
+      } catch (e) {
+        return { kind: "badjson", status: res.status };
+      }
+    } catch (e) {
+      return { kind: "network" };
+    }
+  }
+
+  function asReport(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    return data;
+  }
+
+  function asPeople(data) {
+    if (!data || typeof data !== "object" || !Array.isArray(data.players)) return [];
+    return data.players;
+  }
+
+  async function load() {
+    var gen = ++loadGen;
+    refused = false;
+    syncTokenUI();
+    setStatus(["Loading."], false);
+    var pair = await Promise.all([
+      fetchOne("/api/v1/reports/latest"),
+      fetchOne("/api/v1/players")
+    ]);
+    if (gen !== loadGen) return;
+    raidOutcome = pair[0];
+    peopleOutcome = pair[1];
+    refused = raidOutcome.kind === "refused" || peopleOutcome.kind === "refused";
+    report = raidOutcome.kind === "ok" ? asReport(raidOutcome.data) : null;
+    people = peopleOutcome.kind === "ok" ? asPeople(peopleOutcome.data) : [];
+    if (report && !Array.isArray(report.players)) report.players = [];
+    pick.raid = null;
+    pick.people = null;
+    syncTokenUI();
+    renderStatus();
+    render();
+  }
+
+  function toggle(which, key) {
+    pick[which] = pick[which] === key ? null : key;
+    render();
+  }
+
+  function onTable(tbody, which) {
+    tbody.addEventListener("click", function (ev) {
+      var tr = ev.target.closest("tr");
+      if (!tr || !tr.dataset.key) return;
+      toggle(which, tr.dataset.key);
+    });
+    tbody.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      var tr = ev.target.closest("tr");
+      if (!tr || !tr.dataset.key) return;
+      ev.preventDefault();
+      toggle(which, tr.dataset.key);
+    });
+  }
+
+  document.querySelectorAll(".filters button").forEach(function (button) {
+    button.addEventListener("click", function () {
+      filter = button.getAttribute("data-filter");
+      document.querySelectorAll(".filters button").forEach(function (other) {
+        other.setAttribute("aria-pressed", other === button ? "true" : "false");
+      });
+      render();
+    });
+  });
+
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var value = input.value.trim().replace(/^Bearer\s+/i, "");
+    if (!value) {
+      setStatus(["Enter a token."], true);
+      return;
+    }
+    if (!writeToken(value)) {
+      setStatus(["This browser blocked local storage."], true);
+      return;
+    }
+    token = value;
+    input.value = "";
+    editing = false;
+    refused = false;
+    syncTokenUI();
+    load();
+  });
+
+  document.getElementById("token-replace").addEventListener("click", function () {
+    editing = true;
+    syncTokenUI();
+    input.focus();
+  });
+
+  function onLayoutChange() {
+    if (raidOutcome || peopleOutcome) render();
+  }
+  if (wideQuery.addEventListener) {
+    wideQuery.addEventListener("change", onLayoutChange);
+    narrowQuery.addEventListener("change", onLayoutChange);
+  }
+
+  onTable(raidRows, "raid");
+  onTable(peopleRows, "people");
+  syncTokenUI();
+  render();
+  if (token) load();
+})();

@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: RaidGate
+## Version: 0.1.0
+## Author: RaidGate
+## Notes: Gear score, damage, healing, and tank scores from F to S+
+## SavedVariables: RAIDGATE_DB
+
+RaidGate.lua
+Gear.lua
+Meter.lua
+UI.lua
