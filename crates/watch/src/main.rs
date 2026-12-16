@@ -248,6 +248,8 @@ impl Watcher {
         match send_request(&self.agent, &request) {
             Ok(200) => {
                 self.last_hash = Some(hash);
+                // The next quiet period must not insert these pulls again.
+                self.fights.clear();
                 println!("uploaded");
                 0
             }
